@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rush Desk</title>
 <style>
-:root{--bg:#fafaf9;--card:#fff;--line:#e7e5e4;--text:#1c1917;--mut:#78716c;--acc:#4f46e5;--ok:#15803d;--bad:#b91c1c;--warn:#b45309}
+:root{color-scheme:light dark;--bg:#fafaf9;--card:#fff;--line:#e7e5e4;--text:#1c1917;--mut:#78716c;--acc:#4f46e5;--ok:#15803d;--bad:#b91c1c;--warn:#b45309}
 @media(prefers-color-scheme:dark){:root{--bg:#121110;--card:#1c1a19;--line:#2e2b29;--text:#f5f5f4;--mut:#a8a29e;--acc:#818cf8;--ok:#4ade80;--bad:#f87171;--warn:#fbbf24}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 "Segoe UI",system-ui,sans-serif}
@@ -18,7 +18,9 @@ nav button.on{color:var(--text);background:var(--card);box-shadow:0 0 0 1px var(
 main{max-width:980px;margin:0 auto;padding:24px 28px 60px}
 h2{font-size:18px;font-weight:600;margin:0 0 14px}
 h3{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:26px 0 8px}
-button,input,select{font:inherit;color:inherit}
+button,input,select,textarea{font:inherit;color:inherit}
+input::placeholder,textarea::placeholder{color:var(--mut);opacity:.8}
+option{background:var(--card);color:var(--text)}
 button{cursor:pointer;border:1px solid var(--line);background:var(--card);border-radius:6px;padding:7px 14px}
 button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
 button{touch-action:manipulation;user-select:none;-webkit-tap-highlight-color:transparent;transition:transform .05s,filter .05s}
