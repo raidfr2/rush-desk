@@ -426,11 +426,20 @@ function accountsView() {
   $('#main').innerHTML = `<h2>Accounts</h2><p class="mut">Every request is sent with one account, picked at random from the <b>active</b> ones. Turning an account off keeps it signed in but stops it being used.</p>
     ${rows || '<div class="card mut">No accounts yet. Add one below.</div>'}
     ${loginStep === 1
-      ? `<form id="login" class="card"><p class="mut">One e-mail per line (commas work too). Each one gets its own code.</p><textarea name="emails" rows="4" placeholder="you@mail.com&#10;other@mail.com" required></textarea><p class="mut" style="margin:10px 0 6px">An e-mail with no TodayTix account yet gets one created. Its name:</p><label class="row" style="justify-content:flex-start;gap:8px;margin-bottom:6px"><input type="checkbox" name="random" ${localStorage.getItem('rd-random') === "1" ? "checked" : ""}> Give new accounts a random name <span class="mut">(ignores the name fields)</span></label><div class="row" style="justify-content:flex-start"><input name="first" placeholder="First name" value="${esc(localStorage.getItem('rd-first') || '')}"><input name="last" placeholder="Last name" value="${esc(localStorage.getItem('rd-last') || '')}"></div><div class="row" style="justify-content:flex-end;margin-top:8px"><button class="pri">Ask for code</button></div></form>`
+      ? `<form id="login" class="card"><p class="mut">One e-mail per line (commas work too). Each one gets its own code.</p><textarea name="emails" rows="4" placeholder="you@mail.com&#10;other@mail.com" required></textarea><p class="mut" style="margin:10px 0 6px">An e-mail with no TodayTix account yet gets one created. Its name:</p><label class="row" style="justify-content:flex-start;gap:8px;margin-bottom:6px"><input type="checkbox" name="random" ${localStorage.getItem('rd-random') === "1" ? "checked" : ""}> Give new accounts a random name <span class="mut">(ignores the name fields)</span></label><div class="row" style="justify-content:flex-start"><input name="first" placeholder="First name" value="${esc(localStorage.getItem('rd-first') || '')}"><input name="last" placeholder="Last name" value="${esc(localStorage.getItem('rd-last') || '')}"></div><div class="row" style="justify-content:flex-end;margin-top:8px"><button class="pri">${S.inbox && S.inbox.enabled ? 'Log in automatically' : 'Ask for code'}</button></div></form>`
       : `<form id="login" class="card"><p class="mut">Type the code each e-mail was sent. Leave a row empty to skip it.</p>${loginRows.map((r, i) => `<div class="row login-row"><span>${esc(r.email)}</span>${r.error ? `<span class="bad">${esc(r.error)}</span>` : `<span><input name="code-${i}" placeholder="Code" autocomplete="one-time-code" value="${esc(r.code || '')}">${r.note ? ` <span class="bad">${esc(r.note)}</span>` : ''}</span>`}</div>`).join('')}<div class="row" style="justify-content:flex-end;margin-top:8px"><button type="button" data-a="again">Back</button><button class="pri">Log in</button></div></form>`}
+    ${inboxCard()}
     ${syncCard()}
     <h3>App</h3><div class="row"><button data-a="quit">Quit Rush Desk</button><button class="ghost" data-a="logout">Remove all accounts</button></div>
     <p class="mut">Closing this window leaves the bot running. Quit stops it.</p>`;
+}
+
+function inboxCard() {
+  const i = S.inbox;
+  if (!i) return '';
+  return `<h3>E-mail codes</h3><div class="card"><p class="mut">With an AYCD Inbox key the login codes are read from the mailbox for you: you only type the e-mails and press Log in. ${i.enabled ? '<span class="ok">Key saved.</span>' : 'No key yet.'}</p>
+    <div class="row"><input id="inboxkey" placeholder="Inbox-…" style="flex:1" autocomplete="off"><input id="inboxtpl" placeholder="Template id (optional)" value="${esc(i.templateId || '')}" style="width:14em"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:8px">${i.enabled ? '<button class="ghost" data-a="inboxclear">Remove key</button>' : ''}<button data-a="inboxsave">Save key</button></div></div>`;
 }
 
 function syncCard() {
@@ -490,6 +499,8 @@ document.addEventListener('click', (e) => {
   if (a === 'again') { loginStep = 1; loginRows = []; return draw(); }
   if (a === 'removeacc') return act(async () => { await api('accounts/remove', { id }); S = await api('state'); draw(); toast('Account removed'); });
   if (a === 'logout') { if (!confirm('Remove every account? Each one would have to be logged in again to be used.')) return; return act(async () => { await api('logout', {}); loginStep = 1; showCache = {}; S = await api('state'); draw(); }); }
+  if (a === 'inboxsave') return act(async () => { await api('inbox', { key: $('#inboxkey').value, templateId: $('#inboxtpl').value }); S = await api('state'); draw(); toast('AYCD key saved'); });
+  if (a === 'inboxclear') return act(async () => { await api('inbox/clear', {}); S = await api('state'); draw(); toast('Key removed'); });
   if (a === 'copykey') return act(async () => { await navigator.clipboard.writeText($('#synckey').value); toast('Sync key copied'); });
   if (a === 'syncnow') return act(async () => { const r = await api('sync/now', {}); S = await api('state'); draw(); toast(r.error ? r.error : 'Synced'); });
   if (a === 'usekey') return act(async () => { await api('sync/key', { key: $('#otherkey').value }); S = await api('state'); draw(); toast('Accounts loaded from the cloud'); });
@@ -532,6 +543,11 @@ document.addEventListener('submit', (e) => {
       localStorage.setItem('rd-first', firstName); localStorage.setItem('rd-last', lastName);
       const randomName = f.elements.random.checked;
       localStorage.setItem('rd-random', randomName ? '1' : '0');
+      if (S.inbox && S.inbox.enabled) {
+        return jobRun('Logging in', 'Asking for each code and reading it from the mailbox. This can take a minute or two.',
+          () => api('login/auto', { emails, firstName, lastName, randomName }).then(async (r) => { S = await api('state'); showCache = {}; return r; }),
+          (r) => { const bad = r.results.filter((x) => !x.ok); draw(); return bad.length ? `${r.results.length - bad.length} of ${r.results.length} logged in. ${bad[0].email}: ${bad[0].error}` : `${r.results.length} account${r.results.length === 1 ? '' : 's'} logged in`; });
+      }
       const { results } = await api('login/request', { emails, firstName, lastName, randomName });
       loginRows = results.map((r) => ({ email: r.email, error: r.ok ? '' : r.error }));
       loginStep = 2;

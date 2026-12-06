@@ -13,6 +13,7 @@ const { createPublisher } = require('./publish');
 const { proxyFetch } = require('./proxy');
 const { createSync } = require('./sync');
 const { createUpdater } = require('./update');
+const { createInbox } = require('./aycd');
 
 const packed = sea.isSea();
 const root = packed ? path.dirname(process.execPath) : path.join(__dirname, '..');
@@ -58,7 +59,7 @@ const restart = () => {
   spawn('cmd', ['/c', cmd], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true }).unref();
   engine.stop(); setTimeout(() => process.exit(0), 200);
 };
-const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, pdfProfileDir, pdfSaveDir, sync, updater, restart });
+const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, pdfProfileDir, pdfSaveDir, sync, updater, restart, inbox: createInbox({ dir: dataDir }) });
 
 server.on('error', (e) => {
   if (e.code === 'EADDRINUSE') { openWindow(); setTimeout(() => process.exit(0), 500); return; }   // already running: just show it

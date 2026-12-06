@@ -29,7 +29,7 @@ async function start() {
     shows: async (city) => { calls.push(['shows', city]); return []; },
     windows: async () => [{ showtimeId: 'w9', date: 'd', time: '19:00' }],
     loginRequest: async (email, names) => calls.push(['loginRequest', email, names]),
-    loginVerify: async (email, code) => calls.push(['loginVerify', email, code]),
+    loginVerify: async (email, code) => { calls.push(['loginVerify', email, code]); },
     toggle: (id, active) => { const a = store.accounts.find((x) => x.id === id); if (a) a.active = active; },
     remove: (id) => { store.accounts = store.accounts.filter((x) => x.id !== id); },
     logoutAll: () => { store.accounts = []; },
@@ -37,7 +37,8 @@ async function start() {
   const engine = { state: () => ({ headline: 'Watching', shows: {} }), kick: () => calls.push('kick'), forget: () => {}, finishHold: async () => calls.push('finish'),
     holdNow: async (a) => { calls.push(['hold', a.window.showtimeId, a.want]); return { holdId: 1 }; } };
   const checkout = { open: async () => calls.push('open'), visit: async (u) => calls.push(['visit', u]), profile: () => 'P' };
-  const server = createApp({ store, client, engine, checkout, ui: '<h1>ui</h1>', quit: () => calls.push('quit') });
+  const inbox = { enabled: () => true, status: () => ({ enabled: true }), getCode: async (email) => { if (email.startsWith('bad')) throw new Error('No code mail arrived in time'); return '111222'; } };
+  const server = createApp({ store, client, engine, checkout, ui: '<h1>ui</h1>', quit: () => calls.push('quit'), inbox });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   server.unref();   // a failing test must not leave the run hanging on an open server
   const port = server.address().port;
@@ -227,5 +228,15 @@ test('asking for a code passes the typed name, or a random one for each e-mail w
   const names = s.calls.filter((c) => c[0] === 'loginRequest').map((c) => c[2]);
   assert.equal(names.length, 2);
   for (const n of names) { assert.match(n.firstName, /^[A-Z][a-z]+$/); assert.notEqual(n.firstName + n.lastName, 'SamLee'); }
+  s.close();
+});
+
+test('automatic login asks for each code, reads it from the mailbox and logs in; a failure does not stop the rest', async () => {
+  const s = await start();
+  const r = await s.req('POST', '/api/login/auto', { emails: ['a@x.com', 'bad@x.com', 'c@x.com'], firstName: 'Sam', lastName: 'Lee' });
+  assert.deepEqual(r.json.results.map((x) => [x.email, x.ok]).sort(), [['a@x.com', true], ['bad@x.com', false], ['c@x.com', true]]);
+  assert.match(r.json.results.find((x) => !x.ok).error, /in time/);
+  assert.deepEqual(s.calls.filter((c) => c[0] === 'loginVerify').map((c) => [c[1], c[2]]).sort(), [['a@x.com', '111222'], ['c@x.com', '111222']]);
+  assert.equal((await s.req('GET', '/api/state')).json.inbox.enabled, true);
   s.close();
 });

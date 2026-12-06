@@ -162,7 +162,9 @@ ${o.confirmation ? `<div class="code">${esc(o.confirmation)}</div>` : ''}
 </div></div></body></html>`;
 }
 
-function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir, pdfSaveDir = null, render = renderPdf, sync = null, updater = null, restart = () => {} }) {
+function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir, pdfSaveDir = null, render = renderPdf, sync = null, updater = null, restart = () => {}, inbox = null }) {
+  const namesFor = (b) => (b.randomName === true ? randomName() : { firstName: b.firstName, lastName: b.lastName });
+  const emailsOf = (b) => [...new Set((Array.isArray(b.emails) ? b.emails : [b.email]).map((x) => String(x || '').trim()).filter(Boolean))];
   const changed = () => { store.save(); engine.forget(); engine.kick(); };
   const liveHolds = () => Object.values(store.state.holds || {}).filter((h) => h && h.expiresAt > Date.now()).sort((a, b) => a.expiresAt - b.expiresAt);
   const orderById = async (id) => (await client.orders()).orders.find((o) => o.id === id);
@@ -180,7 +182,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       loggedIn: client.loggedIn(), accounts: client.accounts(),
       plan: store.plan, settings: store.settings, fields: FIELDS, groups: GROUPS, holds: liveHolds(), done: store.state.done, fails: store.state.fails,
       ...engine.state(), profile: checkout.profile(), log: store.logs().slice(0, 80), now: Date.now(), stars: store.stars.ids, proxies: store.proxies,
-      sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
+      inbox: inbox ? inbox.status() : null, sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
     }),
     'GET /api/shows': async (_b, q) => ({ shows: await client.shows(q.get('city') || store.settings.city) }),
     'GET /api/lottery': async (_b, q) => ({ shows: await client.lottery(q.get('city') || store.settings.city) }),
@@ -212,11 +214,32 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       if (!list.length) throw new Error('Enter at least one e-mail');
       const results = [];
       for (const email of list) {
-        try { await client.loginRequest(email, b.randomName === true ? randomName() : { firstName: b.firstName, lastName: b.lastName }); results.push({ email: email.toLowerCase(), ok: true }); }
+        try { await client.loginRequest(email, namesFor(b)); results.push({ email: email.toLowerCase(), ok: true }); }
         catch (e) { results.push({ email: email.toLowerCase(), ok: false, error: e.message }); }
       }
       return { results };
     },
+    // With an AYCD Inbox key: ask for the code, read it from the mailbox and log in, for every e-mail (a few at a time).
+    'POST /api/login/auto': async (b) => {
+      if (!inbox || !inbox.enabled()) throw new Error('Set the AYCD Inbox key first (Accounts tab)');
+      const list = emailsOf(b);
+      if (!list.length) throw new Error('Enter at least one e-mail');
+      const results = [];
+      const one = async (email) => {
+        try {
+          await client.loginRequest(email, namesFor(b));
+          const code = await inbox.getCode(email.toLowerCase());
+          await client.loginVerify(email, code);
+          results.push({ email: email.toLowerCase(), ok: true });
+        } catch (e) { results.push({ email: email.toLowerCase(), ok: false, error: e.message }); }
+      };
+      for (let i = 0; i < list.length; i += 4) await Promise.all(list.slice(i, i + 4).map(one));
+      store.log('info', `auto login: ${results.filter((r) => r.ok).length}/${results.length} accounts`);
+      changed();
+      return { results };
+    },
+    'POST /api/inbox': async (b) => { if (!inbox) throw new Error('Not available'); await inbox.save(b); return inbox.status(); },
+    'POST /api/inbox/clear': () => { if (inbox) inbox.clear(); return {}; },
     'POST /api/login/verify': async (b) => { await client.loginVerify(b.email, b.code); store.log('info', 'logged in'); changed(); return {}; },
     'POST /api/accounts/toggle': (b) => { client.toggle(String(b.id), b.active !== false); changed(); return {}; },
     'POST /api/accounts/remove': (b) => {
