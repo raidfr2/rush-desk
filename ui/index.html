@@ -263,8 +263,25 @@ function lotteryList() {
   const q = query.toLowerCase();
   render($('#list'), list.filter((s) => (s.name + s.venue).toLowerCase().includes(q)).map((s) => {
     const about = [esc(s.venue), s.price != null ? thisCity().currency + esc(s.price) : '', s.available ? '<span class="ok">open now</span>' : ''].filter(Boolean).join(' · ');
-    return `<div class="card show"><div class="head"><span class="title"><span><b>${esc(s.name)}</b><span class="mut">${about}</span>${s.note ? `<span class="mut">${esc(s.note)}</span>` : ''}</span></span></div></div>`;
+    return `<div class="card show"><div class="head"><button class="title" data-a="lottotoggle" data-id="${s.id}" aria-expanded="${openLottery.has(s.id)}"><span><b>${esc(s.name)}</b><span class="mut">${about}</span>${s.note ? `<span class="mut">${esc(s.note)}</span>` : ''}</span><span class="mut">${openLottery.has(s.id) ? '▲' : '▼'}</span></button></div><div id="l-${s.id}"></div></div>`;
   }).join('') || '<div class="card mut">No lottery shows found.</div>');
+  list.filter((s) => openLottery.has(s.id)).forEach((s) => lotteryTimes(s.id));
+}
+const openLottery = new Set();
+const lottoForm = () => { try { return JSON.parse(localStorage.getItem('rd-lottery') || '{}'); } catch { return {}; } };
+/** Open lottery performances of one show, with the form to apply. */
+async function lotteryTimes(id) {
+  const box = () => (openLottery.has(id) ? $('#l-' + id) : null);
+  if (box() && !box().innerHTML) box().innerHTML = '<div class="times mut">Loading performances…</div>';
+  let list;
+  try { list = (await api('lottery/windows?showId=' + id)).windows; } catch (e) { if (box()) box().innerHTML = `<div class="times bad">${esc(e.message)}</div>`; return; }
+  if (!box()) return;
+  const f = lottoForm(), max = Math.min(6, Math.max(1, ...list.map((w) => w.maxTickets || 2)));
+  const rows = list.map((w) => `<label class="row"><span><input type="checkbox" data-lw="${id}" value="${esc(w.showtimeId)}" checked> <b>${esc(w.date)} · ${esc(w.time.slice(0, 5))}</b><span class="mut"> ${w.price != null ? thisCity().currency + esc(w.price) + ' · ' : ''}closes ${w.closesAt ? when(w.closesAt) : 'later'}</span></span></label>`).join('');
+  render(box(), list.length ? `<div class="times">${rows}
+    <div class="row"><select id="ln-${id}">${Array.from({ length: max }, (_, i) => `<option value="${i + 1}" ${(f.n || '2') === String(i + 1) ? 'selected' : ''}>${i + 1} ticket${i ? 's' : ''}</option>`).join('')}</select>
+      <input id="lp-${id}" placeholder="Phone number" value="${esc(f.phone || '')}"><input id="lc-${id}" placeholder="Country code (optional)" style="width:11em" value="${esc(f.cc || '')}"><input id="lu-${id}" placeholder="Pick-up name" value="${esc(f.name || '')}"></div>
+    <div class="row"><span class="mut">Applies with every active account.</span><button class="pri" data-a="lottoapply" data-id="${id}">Apply for lottery</button></div></div>` : '<div class="times mut">No performances are taking lottery entries right now.</div>');
 }
 function showList() {
   const list = showCache[S.settings.city];
@@ -445,6 +462,16 @@ document.addEventListener('click', (e) => {
   if (a === 'finish') return act(() => api('hold/finish', { accountId: id }));
   if (a === 'reset') return act(async () => { await api('plan/reset', {}); toast('Progress reset'); });
   if (a === 'remove') return act(async () => { await api('plan/remove', { showId: id }); S = await api('state'); draw(); });
+  if (a === 'lottotoggle') { openLottery.has(id) ? openLottery.delete(id) : openLottery.add(id); return lotteryList(); }
+  if (a === 'lottoapply') {
+    const picked = [...document.querySelectorAll(`[data-lw="${id}"]:checked`)].map((x) => x.value);
+    const body = { showtimeIds: picked, numSeats: $('#ln-' + id).value, phone: $('#lp-' + id).value, countryCode: $('#lc-' + id).value, pickupName: $('#lu-' + id).value };
+    if (!picked.length) return toast('Pick at least one performance');
+    const accounts = (S.accounts || []).filter((x) => x.active).length;
+    if (!confirm(`Enter the lottery for ${picked.length} performance(s), ${body.numSeats} ticket(s) each, with ${accounts} account(s)? If you win, the tickets are yours to pay for.`)) return;
+    localStorage.setItem('rd-lottery', JSON.stringify({ n: body.numSeats, phone: body.phone, cc: body.countryCode, name: body.pickupName }));
+    return act(async () => { const r = await api('lottery/enter', body); const good = r.results.filter((x) => x.ok).length; toast(good === r.results.length ? `Entered with ${good} account(s)` : `${good}/${r.results.length} entered. ${r.results.find((x) => !x.ok).email}: ${r.results.find((x) => !x.ok).error}`); });
+  }
   if (a === 'lotteryreload') { lotteryCache = {}; return draw(); }
   if (a === 'reload') { showCache = {}; for (const k in winCache) delete winCache[k]; return draw(); }
   if (a === 'toggle') { openShows.has(id) ? openShows.delete(id) : openShows.add(id); return showList(); }

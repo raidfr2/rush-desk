@@ -67,6 +67,18 @@ function createPool({ store, settings, fetch, trace }) {
     },
 
     async shows(location) { return clientFor(need().id).shows(location); },
+    async lotteryWindows(showId) { return clientFor(need().id).lotteryWindows(showId); },
+    /** Enters the lottery with every active account (or just the given ones). A failing account is reported, the others still go. */
+    async enterLottery(entry, ids) {
+      const accounts = ids ? ids.map(byId).filter(Boolean) : active();
+      if (!accounts.length) throw new HoldError('terminal', 'Activate at least one account');
+      const results = [];
+      for (const a of accounts) {
+        try { await clientFor(a.id).enterLottery(entry); results.push({ email: a.email, ok: true }); }
+        catch (e) { results.push({ email: a.email, ok: false, error: e.message }); }
+      }
+      return results;
+    },
     async lottery(location) { return clientFor(need().id).lottery(location); },
     async windows(showId) { return clientFor(need().id).windows(showId); },
     /** Every logged-in account's tickets, one list. A failing account is reported, not hidden. */

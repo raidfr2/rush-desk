@@ -146,6 +146,25 @@ function createClient({ store, account = () => store.account, fetch = globalThis
         price: s.lowPriceForLotteryTickets?.value ?? null, available: !!s.areLotteryTicketsAvailable, note: s.lotteryBannerText || '',
       })).sort((a, b) => a.name.localeCompare(b.name));
     },
+    /** The performances of a lottery show that accept entries right now. */
+    async lotteryWindows(showId) {
+      await ensureFresh();
+      const r = ok(await call('GET', `/api/v2/shows/${encodeURIComponent(showId)}/showtimes`, { query: { context: 'TRANSACTIONAL' } }));
+      const nowS = Date.now() / 1000;
+      return (r.json?.data || []).filter((x) => x.lotteryTickets).map((x) => ({
+        showtimeId: String(x.id), date: x.localDate, time: x.localTime, opensAt: x.lotteryTickets.availableAfterEpoch || 0, closesAt: x.lotteryTickets.availableUntilEpoch || 0,
+        price: x.lotteryTickets.lowPrice?.value ?? null, minTickets: x.lotteryTickets.minTickets ?? 1, maxTickets: x.lotteryTickets.maxTickets ?? 2,
+      })).filter((w) => (!w.opensAt || w.opensAt <= nowS) && (!w.closesAt || w.closesAt > nowS)).sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+    },
+    /** Enters the lottery for these performances. One request: TodayTix rejects the whole batch if any performance is closed. */
+    async enterLottery({ showtimeIds, numSeats, phone, countryCode, pickupName }) {
+      needLogin();
+      await ensureFresh();
+      const a = account();
+      ok(await call('POST', `/api/v2/customers/${a.customerId}/lotteryEntries/alohomora`, { body: {
+        showtimeIds: showtimeIds.map(Number), numSeats: String(numSeats), email: a.email, phone, ...(countryCode && { countryCode }), pickupName,
+      } }));
+    },
     async windows(showId) {
       await ensureFresh();
       const route = `/api/v2/shows/${encodeURIComponent(showId)}/showtimes`;

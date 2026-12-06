@@ -183,6 +183,17 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     }),
     'GET /api/shows': async (_b, q) => ({ shows: await client.shows(q.get('city') || store.settings.city) }),
     'GET /api/lottery': async (_b, q) => ({ shows: await client.lottery(q.get('city') || store.settings.city) }),
+    'GET /api/lottery/windows': async (_b, q) => ({ windows: await client.lotteryWindows(q.get('showId')) }),
+    'POST /api/lottery/enter': async (b) => {
+      const ids = (Array.isArray(b.showtimeIds) ? b.showtimeIds : []).map(String);
+      const numSeats = Number(b.numSeats), phone = String(b.phone || '').trim(), pickupName = String(b.pickupName || '').trim();
+      if (!ids.length || ids.some((x) => !/^\d+$/.test(x))) throw new Error('Pick at least one performance');
+      if (!(numSeats >= 1 && numSeats <= 6)) throw new Error('Pick how many tickets');
+      if (!phone || !pickupName) throw new Error('Phone number and pick-up name are needed');
+      const results = await client.enterLottery({ showtimeIds: ids, numSeats, phone, countryCode: String(b.countryCode || '').trim(), pickupName });
+      store.log('info', `lottery entered for ${ids.length} performance(s): ${results.filter((r) => r.ok).length}/${results.length} accounts`);
+      return { results };
+    },
     'POST /api/star': (b) => {
       const id = String(b.showId || '');
       if (!/^\d+$/.test(id)) throw new Error('bad show');

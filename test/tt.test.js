@@ -109,6 +109,25 @@ test('lottery lists the shows that run a lottery, with price and availability', 
   assert.equal(list[0].available, false);
 });
 
+test('lottery windows keep only performances open for entries, and entering posts one batch', async () => {
+  const now = Date.now() / 1000;
+  const { client, seen } = setup({
+    'GET /api/v2/shows/9/showtimes': { json: { data: [
+      { id: 1, localDate: '2026-12-10', localTime: '19:30:00', lotteryTickets: { availableAfterEpoch: now - 60, availableUntilEpoch: now + 3600, lowPrice: { value: 20 }, maxTickets: 2 } },
+      { id: 2, localDate: '2026-12-11', localTime: '19:30:00', lotteryTickets: { availableAfterEpoch: now + 600, availableUntilEpoch: now + 3600 } },
+      { id: 3, localDate: '2026-12-12', localTime: '19:30:00', lotteryTickets: { availableAfterEpoch: now - 600, availableUntilEpoch: now - 5 } },
+      { id: 4, localDate: '2026-12-13', localTime: '19:30:00' },
+    ] } },
+    'POST /api/v2/customers/cus/lotteryEntries/alohomora': { json: {} },
+  });
+  const w = await client.lotteryWindows('9');
+  assert.deepEqual(w.map((x) => x.showtimeId), ['1']);
+  await client.enterLottery({ showtimeIds: ['1'], numSeats: 2, phone: '555', countryCode: '1', pickupName: 'Sam' });
+  const post = seen.find((s) => s.key.startsWith('POST'));
+  const body = JSON.parse(post.body);
+  assert.deepEqual({ ...body, email: undefined }, { showtimeIds: [1], numSeats: '2', email: undefined, phone: '555', countryCode: '1', pickupName: 'Sam' });
+});
+
 test('orders are mapped from TodayTix My Orders into plain rows', async () => {
   const { client, seen } = setup({ 'GET /api/v2/orders': { json: { data: [{
     id: 24522555, status: 'CHARGED', confirmationNumber: 'T1', numSeats: 2, purchaseDatetime: '2026-12-04T09:08:13-05:00',
