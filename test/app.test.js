@@ -28,7 +28,7 @@ async function start() {
     accounts: () => store.accounts.map((a) => ({ id: a.id, email: a.email, name: a.name, active: a.active })),
     shows: async (city) => { calls.push(['shows', city]); return []; },
     windows: async () => [{ showtimeId: 'w9', date: 'd', time: '19:00' }],
-    loginRequest: async (email) => calls.push(['loginRequest', email]),
+    loginRequest: async (email, names) => calls.push(['loginRequest', email, names]),
     loginVerify: async (email, code) => calls.push(['loginVerify', email, code]),
     toggle: (id, active) => { const a = store.accounts.find((x) => x.id === id); if (a) a.active = active; },
     remove: (id) => { store.accounts = store.accounts.filter((x) => x.id !== id); },
@@ -216,4 +216,16 @@ test('a PDF is saved into the PDF folder as well as opened', async () => {
     assert.deepEqual(rendered, [`http://127.0.0.1:${port}/ticket/99/1`]);
     assert.equal(fs.readFileSync(path.join(saveDir, 'ticket-99-2.pdf'), 'utf8'), '%PDF-1.4 fake');
   } finally { server.close(); }
+});
+
+test('asking for a code passes the typed name, or a random one for each e-mail when asked', async () => {
+  const s = await start();
+  await s.req('POST', '/api/login/request', { emails: ['a@x.com'], firstName: 'Sam', lastName: 'Lee' });
+  assert.deepEqual(s.calls.find((c) => c[0] === 'loginRequest')[2], { firstName: 'Sam', lastName: 'Lee' });
+  s.calls.length = 0;
+  await s.req('POST', '/api/login/request', { emails: ['b@x.com', 'c@x.com'], firstName: 'Sam', lastName: 'Lee', randomName: true });
+  const names = s.calls.filter((c) => c[0] === 'loginRequest').map((c) => c[2]);
+  assert.equal(names.length, 2);
+  for (const n of names) { assert.match(n.firstName, /^[A-Z][a-z]+$/); assert.notEqual(n.firstName + n.lastName, 'SamLee'); }
+  s.close();
 });

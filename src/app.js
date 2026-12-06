@@ -7,6 +7,7 @@ const { FIELDS, GROUPS, clean } = require('./settings');
 const { cleanCell, cleanCarts } = require('./plan');
 const { renderPdf } = require('./pdf');
 const { cleanList } = require('./proxy');
+const { randomName } = require('./names');
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -211,7 +212,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       if (!list.length) throw new Error('Enter at least one e-mail');
       const results = [];
       for (const email of list) {
-        try { await client.loginRequest(email, { firstName: b.firstName, lastName: b.lastName }); results.push({ email: email.toLowerCase(), ok: true }); }
+        try { await client.loginRequest(email, b.randomName === true ? randomName() : { firstName: b.firstName, lastName: b.lastName }); results.push({ email: email.toLowerCase(), ok: true }); }
         catch (e) { results.push({ email: email.toLowerCase(), ok: false, error: e.message }); }
       }
       return { results };
