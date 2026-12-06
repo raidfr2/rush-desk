@@ -1,6 +1,8 @@
 'use strict';
 // The local web server behind the window. It only ever listens on this PC.
 const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
 const { FIELDS, GROUPS, clean } = require('./settings');
 const { cleanCell, cleanCarts } = require('./plan');
 const { renderPdf } = require('./pdf');
@@ -159,7 +161,7 @@ ${o.confirmation ? `<div class="code">${esc(o.confirmation)}</div>` : ''}
 </div></div></body></html>`;
 }
 
-function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir }) {
+function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir, pdfSaveDir = null, render = renderPdf }) {
   const changed = () => { store.save(); engine.forget(); engine.kick(); };
   const liveHolds = () => Object.values(store.state.holds || {}).filter((h) => h && h.expiresAt > Date.now()).sort((a, b) => a.expiresAt - b.expiresAt);
   const orderById = async (id) => (await client.orders()).orders.find((o) => o.id === id);
@@ -276,7 +278,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       const { id, n } = await ticketFor(b);
       const port = server.address().port;
       for (let t = 0; t < n; t++) openUrl(`http://127.0.0.1:${port}/pdf/${id}/${t}`);
-      return { opened: n };
+      return { opened: n, saved: pdfSaveDir };
     },
   };
 
@@ -300,7 +302,12 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       const n = order.barcodes?.length || 0;
       const t = n ? Math.min(parseInt(tAsked, 10), n - 1) : 0;
       try {
-        const pdf = await renderPdf(`http://127.0.0.1:${port}/ticket/${id}/${t}`, { profileDir: pdfProfileDir });
+        const pdf = await render(`http://127.0.0.1:${port}/ticket/${id}/${t}`, { profileDir: pdfProfileDir });
+        // Keep a copy on this PC: the same file name each time, so a repeat replaces the older copy.
+        if (pdfSaveDir) {
+          fs.mkdirSync(pdfSaveDir, { recursive: true });
+          fs.writeFileSync(path.join(pdfSaveDir, `ticket-${id}-${t + 1}.pdf`), pdf);
+        }
         res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="ticket-${id}-${t + 1}.pdf"`, 'Cache-Control': 'no-store' });
         return res.end(pdf);
       } catch (e) { return send(500, e.message, 'text/plain'); }

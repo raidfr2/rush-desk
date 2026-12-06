@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const sea = require('node:sea');
@@ -41,7 +42,9 @@ const openUrl = (url) => spawn('cmd', ['/c', 'start', '', url], { detached: true
 // Share puts a ticket on the Firebase site (its project folder is next to this app); Share as PDF prints in Edge/Chrome.
 const publisher = createPublisher({ siteDir: process.env.RD_TICKET_SITE || 'E:\\Bots\\tickets-hosting', dataDir });
 const pdfProfileDir = path.join(dataDir, 'pdf-browser');
-const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, pdfProfileDir });
+// Every PDF made from a ticket is also saved here, in Documents, so it can be found without the browser.
+const pdfSaveDir = path.join(os.homedir(), 'Documents', 'Rush Desk PDFs');
+const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, pdfProfileDir, pdfSaveDir });
 
 server.on('error', (e) => {
   if (e.code === 'EADDRINUSE') { openWindow(); setTimeout(() => process.exit(0), 500); return; }   // already running: just show it

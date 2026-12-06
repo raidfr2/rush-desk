@@ -197,3 +197,23 @@ test('a multi-ticket order shares one link per ticket, each page showing one cod
     assert.deepEqual(opened, ['https://pub.test/88-0/', 'https://pub.test/88-1/']);
   } finally { server.close(); }
 });
+
+test('a PDF is saved into the PDF folder as well as opened', async () => {
+  const saveDir = path.join(tmp(), 'Rush Desk PDFs');   // not created yet: the app makes it
+  const rendered = [];
+  const render = async (url) => { rendered.push(url); return Buffer.from('%PDF-1.4 fake'); };
+  const order = { id: '99', show: 'Show', venue: 'V', seats: 2, section: 'Orch', row: 'A', seatNumbers: ['5', '6'], confirmation: 'C9', at: Date.parse('2026-12-04T20:30:00-05:00'), barcodes: [{ type: 'QR', image: 'https://img.ttix.io/prod/c.png' }, { type: 'QR', image: 'https://img.ttix.io/prod/d.png' }] };
+  const client = { loggedIn: () => true, accounts: () => [], orders: async () => ({ orders: [order], errors: [] }) };
+  const server = createApp({ store: openStore(tmp()), client, engine: { state: () => ({}) }, checkout: {}, ui: '', quit: () => {}, publisher: fakePublisher, render, pdfSaveDir: saveDir });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  server.unref();
+  const port = server.address().port;
+  try {
+    const res = await new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port, path: '/pdf/99/1' }, (r) => { let t = ''; r.on('data', (d) => (t += d)); r.on('end', () => resolve({ status: r.statusCode, type: r.headers['content-type'], text: t })); }).on('error', reject));
+    assert.equal(res.status, 200);
+    assert.equal(res.type, 'application/pdf');
+    assert.equal(res.text, '%PDF-1.4 fake');
+    assert.deepEqual(rendered, [`http://127.0.0.1:${port}/ticket/99/1`]);
+    assert.equal(fs.readFileSync(path.join(saveDir, 'ticket-99-2.pdf'), 'utf8'), '%PDF-1.4 fake');
+  } finally { server.close(); }
+});

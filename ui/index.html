@@ -418,7 +418,7 @@ document.addEventListener('click', (e) => {
   if (a === 'hold') return act(async () => { b.disabled = true; try { await api('hold/now', { showId: id, name: findShow(id).name, showtimeId: b.dataset.w, want: $('#n-' + CSS.escape(b.dataset.w)).value }); toast('Hold placed'); } finally { b.disabled = false; } });
   if (a === 'orders') return act(async () => { myOrders = null; draw(); });
   if (a === 'share') return jobRun('Publishing ticket link', 'This takes about 30 seconds: the page is uploaded to Firebase.', () => api('ticket/share', { id }), (r) => (r.opened > 1 ? `Opened ${r.opened} ticket links` : 'Opened the ticket link'));
-  if (a === 'pdf') return jobRun('Making PDF', 'The PDF opens in your browser when it is ready.', () => api('ticket/pdf', { id }), (r) => (r.opened > 1 ? `Opened ${r.opened} PDFs` : 'Opened the PDF in your browser'));
+  if (a === 'pdf') return jobRun('Making PDF', 'The PDF opens in your browser and is saved to your PDF folder when it is ready.', () => api('ticket/pdf', { id }), (r) => `${r.opened > 1 ? `${r.opened} PDFs` : 'PDF'} saved to ${r.saved || 'your PDF folder'}`);
   if (a === 'jobmin') { const j = jobs.get(Number(id)); if (j) { j.min = !j.min; jobsDraw(); } return; }
   if (a === 'jobclose') { jobs.delete(Number(id)); jobsDraw(); return; }
   if (a === 'qr') { openTickets.has(id) ? openTickets.delete(id) : openTickets.add(id); return renderTickets(); }
