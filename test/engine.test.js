@@ -1,0 +1,158 @@
+const test = require('node:test'), assert = require('node:assert/strict');
+const { createEngine, HoldError } = require('../src/engine');
+const { clean } = require('../src/settings');
+
+// A stand-in for TodayTix: scripted answers, and a record of every call. The engine itself is real.
+function setup({ want = 2, win = {}, answers = [], settings = {}, armed = true, accounts = [{ id: 'a1', email: 'a@b.c' }] } = {}) {
+  let t = 1_000_000_000_000;
+  const calls = { hold: [], account: [], unlock: [], windows: 0, opened: [] };
+  const window = { showtimeId: 'w1', date: '2026-12-02', time: '19:00', opensAt: t / 1000 - 10, closesAt: t / 1000 + 3600, seats: 8, minTickets: 1, maxTickets: 2, ...win };
+  const api = {
+    loggedIn: () => true,
+    hasAccounts: () => accounts.length > 0,
+    activeAccounts: () => accounts.map((a) => ({ id: a.id, email: a.email, name: '' })),
+    windows: async () => { calls.windows++; return [{ ...window }]; },
+    hold: async (id, n, accountId) => {
+      calls.hold.push(n); calls.account.push(accountId);
+      const a = answers.shift(); if (a) throw new HoldError(a, a + ' error');
+      const acc = accounts.find((x) => x.id === accountId);
+      return { holdId: 'h-' + accountId, expiresAt: t + 290e3, url: 'u', accountId, email: acc && acc.email };
+    },
+    unlock: async (id) => { calls.unlock.push(id); },
+  };
+  const store = { plan: { armed, shows: { s1: { name: 'Show', cells: { '19:00': want } } } }, state: { done: {}, fails: {}, holds: {}, carts: {} }, save() {} };
+  const s = clean(settings);
+  const engine = createEngine({ api, store, checkout: async (h) => { calls.opened.push(h.holdId); }, settings: () => s, now: () => t, log: () => {} });
+  return { engine, store, calls, window, advance: (ms) => { t += ms; }, now: () => t };
+}
+
+test('places exactly the chosen number and opens checkout', async () => {
+  const { engine, store, calls } = setup();
+  await engine.tick();
+  assert.deepEqual(calls.hold, [2]); assert.deepEqual(calls.opened, ['h-a1']);
+  assert.equal(store.state.holds.a1.seats, 2); assert.equal(store.state.done.a1.w1, true);
+});
+test('a per-time cart cap counts all accounts together', async () => {
+  const accounts = [{ id: 'a1', email: '1@b.c' }, { id: 'a2', email: '2@b.c' }, { id: 'a3', email: '3@b.c' }];
+  const { engine, store, calls } = setup({ want: 1, accounts });
+  store.plan.shows.s1.cartTimes = { '19:00': 2 };
+  await engine.tick();
+  assert.equal(calls.hold.length, 2);
+  assert.equal(Object.keys(store.state.holds).length, 2);
+  await engine.tick();
+  assert.equal(calls.hold.length, 2);
+});
+test('a failed 2-seat hold never falls back to 1 seat', async () => {
+  const { engine, calls } = setup({ answers: ['seats'] });
+  await engine.tick();
+  assert.deepEqual(calls.hold, [2]);
+});
+test('"any" steps down until a size works', async () => {
+  const { engine, store, calls } = setup({ want: 'any', answers: ['seats'] });
+  await engine.tick();
+  assert.deepEqual(calls.hold, [2, 1]); assert.equal(store.state.holds.a1.seats, 1);
+});
+test('places nothing new while a hold is waiting for checkout', async () => {
+  const { engine, store, calls, advance } = setup();
+  await engine.tick(); store.state.done = {}; advance(60e3);
+  await engine.tick();
+  assert.equal(calls.hold.length, 1);
+});
+test('carries on after you press finished, after the configured pause', async () => {
+  const { engine, store, calls, advance } = setup({ settings: { afterHoldMs: 5000 } });
+  await engine.tick(); store.state.done = {};
+  await engine.finishHold();
+  assert.equal(await engine.tick(), 5000); assert.equal(calls.hold.length, 1);
+  advance(5001); await engine.tick();
+  assert.equal(calls.hold.length, 2);
+});
+test('starts only inside the head start, and wakes exactly when it begins', async () => {
+  const a = setup({ win: { opensAt: 1_000_000_000 + 124 }, settings: { leadSeconds: 120, idleMs: 60000 } });
+  assert.equal(await a.engine.tick(), 4000); assert.equal(a.calls.hold.length, 0);
+  a.advance(4000); await a.engine.tick();
+  assert.equal(a.calls.hold.length, 1);
+});
+test('failures before opening use the early wait and are not counted', async () => {
+  const { engine, store } = setup({ win: { opensAt: 1_000_000_000 + 30 }, answers: ['refused', 'refused'], settings: { retryEarlyMs: 2000 } });
+  assert.equal(await engine.tick(), 2000);
+  assert.equal(store.state.fails.a1?.w1 || 0, 0);
+});
+test('seats in other carts use the busy wait and are not counted', async () => {
+  const { engine, store, calls } = setup({ answers: ['busy'], settings: { retryBusyMs: 3000 } });
+  assert.equal(await engine.tick(), 3000);
+  assert.equal(store.state.fails.a1?.w1 || 0, 0); assert.equal(calls.unlock.length, 0);
+});
+test('unlocks once on a refusal, then counts failures and gives up at the limit', async () => {
+  const { engine, store, calls } = setup({ answers: Array(10).fill('refused'), settings: { maxFails: 2 } });
+  await engine.tick(); await engine.tick(); await engine.tick();
+  assert.deepEqual(calls.unlock, ['s1']); assert.equal(store.state.fails.a1.w1, 2);
+  assert.equal(calls.hold.length, 3);   // 2 on the first pass (before and after unlocking), 1 on the second, none after giving up
+});
+test('sold out stops that performance at once', async () => {
+  const { engine, calls } = setup({ answers: ['terminal'] });
+  await engine.tick(); await engine.tick();
+  assert.equal(calls.hold.length, 1);
+});
+test('"too many requests" rests everything for the configured time', async () => {
+  const { engine, calls, advance } = setup({ answers: ['rate'], settings: { rateLimitMs: 40000 } });
+  assert.equal(await engine.tick(), 40000);
+  advance(1000); assert.equal(await engine.tick(), 39000); assert.equal(calls.hold.length, 1);
+});
+test('does nothing while the plan is off', async () => {
+  const { engine, calls } = setup({ armed: false });
+  await engine.tick(); assert.equal(calls.windows, 0);
+});
+test('a manual hold is refused while every account already holds', async () => {
+  const { engine, window } = setup();
+  await engine.tick();
+  await assert.rejects(engine.holdNow({ showId: 's1', name: 'Show', window, want: 1 }), /already has a hold/i);
+});
+
+test('editing the plan does not cut short a "too many requests" rest', async () => {
+  const { engine, calls, advance } = setup({ answers: ['rate'], settings: { rateLimitMs: 40000 } });
+  await engine.tick();
+  engine.forget();
+  advance(1000);
+  assert.equal(await engine.tick(), 39000);
+  assert.equal(calls.hold.length, 1);
+});
+
+test('carts: a show stops after its carts are held for the day', async () => {
+  const { engine, store, calls } = setup();
+  store.plan.shows.s1.carts = 1;
+  await engine.tick();
+  assert.equal(calls.hold.length, 1);
+  store.state.done = {}; store.state.holds = {};
+  await engine.tick();
+  assert.equal(calls.hold.length, 1);
+  assert.equal(store.state.carts.a1['s1|2026-12-02'], 1);
+});
+test('carts: a show takes more holds, up to its number', async () => {
+  const { engine, store, calls } = setup();
+  store.plan.shows.s1.carts = 2;
+  await engine.tick(); store.state.done = {}; store.state.holds = {};
+  await engine.tick();
+  assert.equal(calls.hold.length, 2);
+  store.state.done = {}; store.state.holds = {};
+  await engine.tick();
+  assert.equal(calls.hold.length, 2);
+});
+
+test('holds one cart on each active account at the same time', async () => {
+  const { engine, store, calls } = setup({ accounts: [{ id: 'a1', email: 'one@x.io' }, { id: 'a2', email: 'two@x.io' }] });
+  await engine.tick();
+  assert.deepEqual(calls.hold, [2, 2]);
+  assert.deepEqual(calls.account, ['a1', 'a2']);
+  assert.deepEqual(Object.keys(store.state.holds).sort(), ['a1', 'a2']);
+  assert.deepEqual(calls.opened, ['h-a1', 'h-a2']);
+  assert.equal(store.state.done.a1.w1, true);
+  assert.equal(store.state.done.a2.w1, true);
+});
+test('keeps trying on the other account while one account holds', async () => {
+  const a = setup({ accounts: [{ id: 'a1', email: 'one@x.io' }, { id: 'a2', email: 'two@x.io' }] });
+  a.store.state.holds.a1 = { holdId: 'h-a1', expiresAt: a.now() + 290e3, seats: 2, accountId: 'a1', email: 'one@x.io' };
+  await a.engine.tick();
+  assert.deepEqual(a.calls.hold, [2]);
+  assert.deepEqual(a.calls.account, ['a2']);
+  assert.equal(a.store.state.holds.a2.holdId, 'h-a2');
+});

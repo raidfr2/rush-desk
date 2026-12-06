@@ -1,0 +1,492 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rush Desk</title>
+<style>
+:root{--bg:#fafaf9;--card:#fff;--line:#e7e5e4;--text:#1c1917;--mut:#78716c;--acc:#4f46e5;--ok:#15803d;--bad:#b91c1c;--warn:#b45309}
+@media(prefers-color-scheme:dark){:root{--bg:#121110;--card:#1c1a19;--line:#2e2b29;--text:#f5f5f4;--mut:#a8a29e;--acc:#818cf8;--ok:#4ade80;--bad:#f87171;--warn:#fbbf24}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 "Segoe UI",system-ui,sans-serif}
+header{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);display:flex;gap:24px;align-items:center;padding:12px 28px;flex-wrap:wrap}
+header b{font-size:15px}
+nav{display:flex;gap:2px}
+nav button{border:0;background:none;color:var(--mut);padding:6px 12px;border-radius:6px}
+nav button.on{color:var(--text);background:var(--card);box-shadow:0 0 0 1px var(--line)}
+#status{margin-left:auto;color:var(--mut);display:flex;gap:14px;align-items:center}
+main{max-width:980px;margin:0 auto;padding:24px 28px 60px}
+h2{font-size:18px;font-weight:600;margin:0 0 14px}
+h3{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:26px 0 8px}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--card);border-radius:6px;padding:7px 14px}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button{touch-action:manipulation;user-select:none;-webkit-tap-highlight-color:transparent;transition:transform .05s,filter .05s}
+button:active:not(:disabled){transform:translateY(1px);filter:brightness(.94)}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button:disabled{opacity:.5;cursor:default}
+input,select,textarea{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:7px 10px}
+.login-row{justify-content:space-between;padding:4px 0}
+textarea{width:100%;box-sizing:border-box;resize:vertical;font-family:inherit}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:10px}
+.row{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.mut{color:var(--mut)}.ok{color:var(--ok)}.bad{color:var(--bad)}
+#hold:empty{display:none}
+#hold{max-width:980px;margin:16px auto 0;padding:0 28px}
+#hold .card{border-color:var(--acc)}
+#jobs{max-width:980px;margin:12px auto 0;padding:0 28px;display:grid;gap:8px}
+#jobs:empty{display:none}
+.job{border-color:var(--acc);display:flex;align-items:center;gap:12px;padding:10px 16px}
+.job .msg{flex:1;min-width:0}
+.job .detail{font-size:13px}
+.job.min{padding:6px 16px}
+.job.min .detail{display:none}
+.job.failed{border-color:var(--bad)}
+.job.done{border-color:var(--ok)}
+.job .spin{width:14px;height:14px;flex:0 0 auto;border:2px solid var(--line);border-top-color:var(--acc);border-radius:50%;animation:jobspin .8s linear infinite}
+@keyframes jobspin{to{transform:rotate(360deg)}}
+.job button{padding:3px 10px;flex:0 0 auto}
+.count{font:600 24px/1 ui-monospace,Consolas,monospace}
+table{border-collapse:collapse;width:100%}
+td,th{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;font-weight:400}
+th{color:var(--mut);font-size:12px}
+.scroll{overflow-x:auto}
+.page-head{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;flex-wrap:wrap;margin-bottom:18px}
+.page-head h2{margin-bottom:3px}
+.page-head p{margin:0;max-width:62ch}
+.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+button.ghost{border-color:var(--line);background:var(--card);color:var(--mut)}
+button.ghost:hover{color:var(--text)}
+.dirty{display:inline-flex;align-items:center;gap:6px;color:var(--warn);font-size:12.5px}
+.dirty[hidden]{display:none}
+.dirty::before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor}
+.group{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:2px 18px;margin-bottom:14px}
+.gh{padding:14px 0 11px;border-bottom:1px solid var(--line)}
+.gh h3{margin:0;font-size:12px}
+.gh p{margin:3px 0 0;color:var(--mut);font-size:13px}
+.set{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:2px 24px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}
+.set:last-child{border-bottom:0}
+.set b{font-weight:500}
+.set small{display:block;color:var(--mut);font-size:12.5px;line-height:1.45}
+.set small.def{color:var(--warn);margin-top:3px}
+.set small.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px;word-break:break-all}
+.ctl{display:flex;justify-content:flex-end;align-items:center;min-width:0}
+.field{position:relative;width:100%;display:flex;align-items:center}
+.field input,.field select{width:100%}
+.field input[type=number]{text-align:right;font-variant-numeric:tabular-nums;padding-right:38px}
+.field.nounit input[type=number]{padding-right:10px}
+.field .suf{position:absolute;right:11px;color:var(--mut);font-size:12.5px;pointer-events:none}
+.field input.path{font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+.switch{display:inline-flex;align-items:center;gap:9px;cursor:pointer;color:var(--mut);font-size:12.5px;user-select:none}
+.switch input{position:absolute;opacity:0;width:1px;height:1px}
+.switch .track{position:relative;flex:none;width:38px;height:22px;border-radius:999px;background:var(--line);transition:background .15s}
+.switch .track::after{content:'';position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s}
+.switch input:checked+.track{background:var(--acc)}
+.switch input:checked+.track::after{transform:translateX(16px)}
+.switch input:focus-visible+.track{outline:2px solid var(--acc);outline-offset:2px}
+@media(max-width:700px){.set{grid-template-columns:1fr;gap:8px}.ctl{justify-content:flex-start}}
+.show{padding:6px 8px}
+.show .head{display:flex;gap:4px;align-items:center}
+.show .star{border:0;background:none;font-size:20px;line-height:1;color:var(--mut);padding:8px 10px}
+.show .star.on{color:#f59e0b}
+.show .title{flex:1;display:flex;justify-content:space-between;gap:12px;align-items:center;border:0;background:none;text-align:left;padding:8px}
+.show .title>span>span{display:block}
+.times{margin:4px 8px 8px 52px;border-top:1px solid var(--line);padding-top:4px}
+.times>.row{padding:8px 0;border-bottom:1px solid var(--line)}
+.times>.row:last-child{border-bottom:0}
+.qrs{display:flex;gap:14px;flex-wrap:wrap;margin-top:12px}
+.qrs figure{margin:0;max-width:100%}
+.qrs img{display:block;width:200px;max-width:100%;height:auto;background:#fff;padding:10px;border-radius:8px}
+.qrs figcaption{font-size:12.5px;margin-top:4px}
+.line{display:grid;grid-template-columns:92px 46px minmax(0,1fr);gap:10px;padding:3px 0;border-bottom:1px solid var(--line);font:12px/1.6 ui-monospace,Consolas,monospace;word-break:break-word}
+.line .w{white-space:pre-wrap}
+.line.wait .w{color:var(--warn)}.line.hold .w{color:var(--ok)}.line.fail .w,.line.error .w{color:var(--bad)}.line.net .w{color:var(--mut)}
+#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:9px 16px;border-radius:8px;display:none;max-width:90%}
+</style>
+</head>
+<body>
+<header><b>Rush Desk</b><nav id="nav"></nav><div id="status"><span id="headline"></span><span id="stbtns"></span></div></header>
+<div id="hold"></div>
+<div id="jobs"></div>
+<main id="main"></main>
+<div id="toast"></div>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let S = null, tab = 'plan', query = '', seenHolds = new Set(), skew = 0, loginStep = 1, loginRows = [], drawn = 0;   // loginRows: [{ email, error, code }] waiting for a code
+let paused = false;                      // detailed log frozen for reading
+let showCache = {};                      // show list per city
+const openShows = new Set();             // shows whose times are unfolded
+const winCache = {};
+const cities = () => S.fields.find((f) => f.key === 'city').options;
+const thisCity = () => cities().find((c) => c.value === S.settings.city);
+// Only touch the DOM when the HTML really changed. Replacing a button between its mousedown and mouseup
+// cancels the click, so redrawing every second made buttons feel dead.
+const lastHtml = new WeakMap();
+function render(el, html) { if (el && lastHtml.get(el) !== html) { lastHtml.set(el, html); el.innerHTML = html; } }
+const findShow = (id) => (showCache[S.settings.city] || []).find((s) => s.id === id);
+
+async function api(route, body) {
+  const r = await fetch('/api/' + route, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+function toast(text) { const t = $('#toast'); t.textContent = text; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => (t.style.display = 'none'), 4000); }
+// Work that takes a while (publishing, making a PDF) shows as a card at the top, like the hold card. It can be minimized.
+const jobs = new Map(); let jobSeq = 0;
+function jobsDraw() {
+  $('#jobs').innerHTML = [...jobs.values()].map((j) => `<div class="card job ${j.state}${j.min ? ' min' : ''}">
+    ${j.state === 'running' ? '<span class="spin" aria-hidden="true"></span>' : ''}
+    <div class="msg"><b>${esc(j.title)}</b><div class="mut detail">${esc(j.detail)}</div></div>
+    ${j.state === 'running'
+      ? `<button data-a="jobmin" data-id="${j.id}">${j.min ? 'Show' : 'Minimize'}</button>`
+      : `<button data-a="jobclose" data-id="${j.id}">Close</button>`}
+  </div>`).join('');
+}
+function startJob(title, detail = 'Working…') {
+  const id = ++jobSeq;
+  jobs.set(id, { id, title, detail, state: 'running', min: false });
+  jobsDraw();
+  const finish = (state, detail) => {
+    const j = jobs.get(id); if (!j) return;
+    Object.assign(j, { state, detail, min: false }); jobsDraw();
+    if (state === 'done') setTimeout(() => { jobs.delete(id); jobsDraw(); }, 6000);
+  };
+  return { done: (d) => finish('done', d), fail: (d) => finish('failed', d) };
+}
+function jobRun(title, detail, work, doneText) {
+  const job = startJob(title, detail);
+  return work().then((r) => job.done(doneText(r)), (e) => job.fail(e.message));
+}
+// The button that was just clicked. act() disables it until the action ends.
+let clickedBtn = null;
+async function act(fn) {
+  const btn = clickedBtn; clickedBtn = null;
+  if (btn) btn.disabled = true;
+  try { await fn(); } catch (e) { toast(e.message); }
+  if (btn) btn.disabled = false;
+  await refresh();
+}
+
+function beep() {
+  try { const a = new AudioContext(); [0, .25, .5].forEach((at) => { const o = a.createOscillator(), g = a.createGain(); o.frequency.value = 880; g.gain.value = .12; o.connect(g).connect(a.destination); o.start(a.currentTime + at); o.stop(a.currentTime + at + .15); }); } catch {}
+}
+const when = (epoch) => new Date(epoch * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+const left = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const choices = [['', '—'], ['0', 'Off'], ['1', '1 ticket'], ['2', '2 tickets'], ['3', '3 tickets'], ['4', '4 tickets'], ['any', 'Any']];
+
+// One state request at a time. A call made while one is running asks for one more after it, so the view is never stale.
+let refreshing = null, refreshAgain = false;
+function refresh() {
+  if (refreshing) { refreshAgain = true; return refreshing; }
+  refreshing = (async () => { do { refreshAgain = false; await refreshOnce(); } while (refreshAgain); })().finally(() => { refreshing = null; });
+  return refreshing;
+}
+async function refreshOnce() {
+  try { S = await api('state'); } catch { render($('#headline'), '<span class="bad">App is not running</span>'); render($('#stbtns'), ''); return; }
+  skew = S.now - Date.now();
+  const hs = S.holds || [];
+  for (const h of hs) if (!seenHolds.has(h.holdId) && S.settings.sound) beep();
+  seenHolds = new Set(hs.map((h) => h.holdId));
+  header(); holdCard();
+  if (tab === 'log') logView();
+  if (tab === 'detail') { nextLine(); if (!paused) await detailLines(); }
+}
+function header() {
+  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['accounts', 'Accounts']];
+  render($('#nav'), tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join(''));
+  render($('#headline'), esc(S.headline));
+  render($('#stbtns'), `<button data-a="arm" class="${S.plan.armed ? 'pri' : ''}">${S.plan.armed ? 'Plan is on' : 'Plan is off'}</button><button data-a="quit" class="ghost">Close bot</button>`);
+}
+function holdCard() {
+  const holds = S.holds || [];
+  render($('#hold'), holds.map((h) => `<div class="card row"><div><b>${esc(h.name)}</b> · ${esc(h.date)} ${esc(h.time)}<div class="mut">${h.seats} ticket${h.seats === 1 ? '' : 's'} held${h.email ? ' on ' + esc(h.email) : ''}. Other accounts keep trying.</div></div>
+    <div class="row"><span class="count" data-expires="${h.expiresAt}"></span><button class="pri" data-a="open" data-id="${esc(h.accountId)}">Open checkout</button><button data-a="finish" data-id="${esc(h.accountId)}">Finished</button></div></div>`).join(''));
+  tickCounts();
+}
+function tickCounts() { document.querySelectorAll('#hold .count').forEach((el) => { el.textContent = left(Number(el.dataset.expires) - Date.now() - skew); }); }
+
+function go(next) { tab = next; draw(); header(); }
+function draw() { drawn++; lastHtml.delete($('#main')); ({ plan: planView, shows: showsView, tickets: ticketsView, settings: settingsView, log: logView, detail: detailView, accounts: accountsView, proxies: proxiesView })[tab](); }
+
+async function windowsOf(id) {
+  if (!winCache[id] || Date.now() - winCache[id].at > 60e3) winCache[id] = { at: Date.now(), list: (await api('windows?showId=' + encodeURIComponent(id))).windows };
+  return winCache[id].list;
+}
+async function planView() {
+  const mine = drawn, ids = Object.keys(S.plan.shows);
+  const head = '<div class="row"><h2>Plan</h2><button data-a="reset" title="Forget what was already held or given up">Reset progress</button></div><p class="mut">The same every day. A chosen number is never lowered; only “Any” takes fewer. A time left at “—” follows “Any time”.</p>';
+  if (!ids.length) { $('#main').innerHTML = head + '<div class="card mut">No shows yet. Add one from Shows.</div>'; return; }
+  if (!$('#main').dataset.plan) $('#main').innerHTML = head + '<div class="card mut">Loading…</div>';
+  const blocks = await Promise.all(ids.map(async (id) => {
+    const show = S.plan.shows[id]; let list = [], err = '';
+    try { list = await windowsOf(id); } catch (e) { err = e.message; }
+    const times = [...new Set([...list.map((w) => w.time), ...Object.keys(show.cells).filter((k) => k !== 'any')])].sort();
+    const select = (t) => `<select data-cell="${id}" data-time="${esc(t)}" data-name="${esc(show.name)}">${choices.map(([v, l]) => `<option value="${v}" ${String(show.cells[t] ?? '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    const carts = `<label class="mut">Carts <select data-carts="${id}" title="How many holds (carts) to place for this show each day, per account">${[['', 'No limit'], ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4']].map(([v, l]) => `<option value="${v}" ${String(show.carts || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
+    const cartSel = (t) => `<select data-cart-time="${id}" data-time="${esc(t)}" title="Most carts for this time, all accounts together">${[['', 'No limit'], ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4']].map(([v, l]) => `<option value="${v}" ${String((show.cartTimes || {})[t] || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    return `<div class="card"><div class="row"><b>${esc(show.name)}</b><div class="row">${carts}<button data-a="remove" data-id="${id}">Remove</button></div></div>
+      <div class="mut">${esc(S.shows?.[id] || err || '')}</div><div class="scroll"><table><tr><th>Any time</th>${times.map((t) => `<th>${esc(t.slice(0, 5))}</th>`).join('')}</tr><tr><td>${select('any')}</td>${times.map((t) => `<td>${select(t)}</td>`).join('')}</tr><tr><td class="mut">Carts at time</td>${times.map((t) => `<td>${cartSel(t)}</td>`).join('')}</tr></table></div></div>`;
+  }));
+  if (mine !== drawn || tab !== 'plan') return;
+  $('#main').innerHTML = head + blocks.join('');
+}
+
+async function showsView() {
+  const mine = drawn, city = S.settings.city;
+  $('#main').innerHTML = `<div class="row"><h2>Shows with rush</h2><div class="row"><select id="city" aria-label="City">${cities().map((c) => `<option value="${c.value}" ${c.value === city ? 'selected' : ''}>${c.name}</option>`).join('')}</select><input id="q" type="search" placeholder="Search" value="${esc(query)}"><button data-a="reload">Refresh</button></div></div><div id="list"></div>`;
+  if (!showCache[city]) {
+    $('#list').innerHTML = `<div class="card mut">Loading ${thisCity().name}…</div>`;
+    try { showCache[city] = (await api('shows?city=' + city)).shows; }
+    catch (e) { if (mine === drawn) $('#list').innerHTML = `<div class="card bad">${esc(e.message)}</div>`; return; }
+    if (mine !== drawn) return;
+  }
+  showList();
+}
+function showList() {
+  const list = showCache[S.settings.city];
+  if (!list || !$('#list')) return;
+  const q = query.toLowerCase(), starred = (s) => S.stars.includes(s.id);
+  const seen = list.filter((s) => (s.name + s.venue).toLowerCase().includes(q)).sort((a, b) => starred(b) - starred(a));
+  render($('#list'), seen.map((s) => {
+    const about = [esc(s.venue), s.price != null ? thisCity().currency + esc(s.price) : '', s.available ? '<span class="ok">open now</span>' : ''].filter(Boolean).join(' · ');
+    return `<div class="card show"><div class="head"><button class="star ${starred(s) ? 'on' : ''}" data-a="star" data-id="${s.id}" aria-pressed="${starred(s)}" title="${starred(s) ? 'Remove star' : 'Star: keep at the top'}">${starred(s) ? '★' : '☆'}</button>
+      <button class="title" data-a="toggle" data-id="${s.id}" aria-expanded="${openShows.has(s.id)}"><span><b>${esc(s.name)}</b><span class="mut">${about}</span></span><span class="mut">${openShows.has(s.id) ? '▲' : '▼'}</span></button></div><div id="t-${s.id}"></div></div>`;
+  }).join('') || '<div class="card mut">Nothing found.</div>');
+  seen.filter((s) => openShows.has(s.id)).forEach((s) => showTimes(s.id));
+}
+/** The performances of one show, unfolded under its name. */
+async function showTimes(id) {
+  const box = () => (openShows.has(id) ? $('#t-' + id) : null);
+  if (box() && !box().innerHTML) box().innerHTML = '<div class="times mut">Loading times…</div>';
+  let list;
+  try { list = await windowsOf(id); } catch (e) { if (box()) box().innerHTML = `<div class="times bad">${esc(e.message)}</div>`; return; }
+  if (!box()) return;
+  const rows = list.map((w) => `<div class="row"><div><b>${esc(w.date)} · ${esc(w.time.slice(0, 5))}</b><div class="mut">${w.opensAt * 1000 > Date.now() ? 'opens ' + when(w.opensAt) : '<span class="ok">open</span>'} · ${w.seats ?? '?'} seats left</div></div>
+    <div class="row"><select id="n-${esc(w.showtimeId)}">${choices.slice(2).map(([v, l]) => `<option value="${v}" ${v === '2' ? 'selected' : ''}>${l}</option>`).join('')}</select><button data-a="hold" data-id="${id}" data-w="${esc(w.showtimeId)}" ${w.opensAt * 1000 > Date.now() ? 'disabled' : ''}>Hold now</button></div></div>`).join('') || '<div class="row mut">No rush performances listed.</div>';
+  render(box(), `<div class="times">${rows}<div class="row"><span></span><button class="pri" data-a="add" data-id="${id}" ${S.plan.shows[id] ? 'disabled' : ''}>${S.plan.shows[id] ? 'In the plan ✓' : 'Add to plan (2 tickets)'}</button></div></div>`);
+}
+
+function markDirty(on = true) { const d = $('#dirty'); if (d) d.hidden = !on; }
+function syncSwitch(el) { const state = el.closest('.switch')?.querySelector('.state'); if (state) state.textContent = el.checked ? 'On' : 'Off'; }
+function syncAccountSwitch(el) { const state = el.closest('.switch')?.querySelector('.state'); if (state) state.textContent = el.checked ? 'Active' : 'Inactive'; }
+function fillDefaults() {
+  const f = $('#form');
+  if (!f) return;
+  for (const x of S.fields) {
+    const el = f.elements[x.key];
+    if (!el) continue;
+    if (x.type === 'toggle') { el.checked = x.def === true; syncSwitch(el); }
+    else el.value = String(x.def);
+  }
+  markDirty(true);
+  toast('Defaults filled in — press Save changes to apply');
+}
+
+/** Tickets the accounts already own, fetched from TodayTix when the tab opens or on Check now. */
+let myOrders = null;
+const openTickets = new Set();            // upcoming orders whose ticket codes are unfolded
+const ticketsHead = () => `<div class="row"><h2>My shows</h2><div class="actions"><button data-a="orders" ${myOrders === null ? 'disabled' : ''}>Check now</button></div></div>
+  <p class="mut">Tickets your logged-in accounts already own, read from TodayTix. Nothing here is bought or changed.</p>`;
+async function ticketsView() {
+  const mine = drawn;
+  if (myOrders === null) {
+    $('#main').innerHTML = ticketsHead() + '<div class="card mut">Checking TodayTix…</div>';
+    try { myOrders = await api('orders'); }
+    catch (e) { if (mine === drawn && tab === 'tickets') $('#main').innerHTML = ticketsHead() + `<div class="card bad">${esc(e.message)}</div>`; return; }
+    if (mine !== drawn || tab !== 'tickets') return;
+  }
+  renderTickets();
+}
+function renderTickets() {
+  const now = Date.now(), all = myOrders.orders || [], errs = myOrders.errors || [];
+  const day = (d) => new Date(d + 'T12:00:00').toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  const qrs = (o) => o.barcodes?.length
+    ? `<div class="qrs">${o.barcodes.map((b, i) => `<figure><img src="${esc(b.image)}" alt="Ticket ${i + 1}"><figcaption class="mut">Ticket ${i + 1}${b.type ? ' · ' + esc(b.type) : ''}</figcaption></figure>`).join('')}</div>`
+    : '<div class="mut">No ticket codes on this order yet.</div>';
+  const card = (o, upcoming) => {
+    const seatsTxt = [`${o.seats} seat${o.seats === 1 ? '' : 's'}`, o.section && (o.section + (o.row ? ', row ' + o.row : '')), o.seatNumbers.length && 'seats ' + o.seatNumbers.join(', ')].filter(Boolean).join(' · ');
+    return `<div class="card"><div class="row"><div><b>${esc(o.show)}</b> · ${esc(day(o.date))} ${esc(o.time.slice(0, 5))}
+      <div class="mut">${esc(o.venue)}${o.venue ? ' · ' : ''}${esc(seatsTxt)}</div></div>
+      <div class="mut" style="text-align:right">${o.status === 'CHARGED' ? '<span class="ok">Paid</span>' : esc(o.status)}<br>Conf. ${esc(o.confirmation)}${upcoming ? `<br><button data-a="qr" data-id="${esc(o.id)}">${openTickets.has(o.id) ? 'Hide' : 'Show'}</button> <button data-a="share" data-id="${esc(o.id)}">Share</button> <button data-a="pdf" data-id="${esc(o.id)}">Share as PDF</button>` : ''}</div></div>
+      <div class="mut" style="font-size:12.5px">${esc(o.email)} · bought ${new Date(o.purchasedAt).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</div>${upcoming && openTickets.has(o.id) ? qrs(o) : ''}</div>`;
+  };
+  const up = all.filter((o) => o.at >= now), past = all.filter((o) => o.at < now).reverse();
+  $('#main').innerHTML = ticketsHead() +
+    errs.map((e) => `<div class="card bad">${esc(e)}</div>`).join('') +
+    (all.length ? '' : '<div class="card mut">No tickets bought on these accounts.</div>') +
+    (up.length ? '<h3>Coming up</h3>' + up.map((o) => card(o, true)).join('') : '') +
+    (past.length ? '<h3>Past</h3>' + past.map((o) => card(o, false)).join('') : '');
+}
+
+function settingsView() {
+  const groups = S.groups || [...new Set(S.fields.map((f) => f.group))].map((name) => ({ name, help: '' }));
+  const changed = (f) => (f.type === 'toggle' ? S.settings[f.key] !== f.def : String(S.settings[f.key]) !== String(f.def));
+  const defaultNote = (f) => {
+    if (!changed(f) || f.type === 'text') return '';
+    if (f.type === 'toggle') return `<small class="def">Default: ${f.def ? 'On' : 'Off'}</small>`;
+    if (f.type === 'choice') { const o = f.options.find((x) => x.value === f.def); return `<small class="def">Default: ${esc(o ? o.name : f.def)}</small>`; }
+    return `<small class="def">Default: ${f.def}${f.unit ? ' ' + esc(f.unit) : ''}</small>`;
+  };
+  const control = (f) => {
+    const v = S.settings[f.key];
+    if (f.type === 'toggle') return `<label class="switch"><input type="checkbox" name="${f.key}" ${v ? 'checked' : ''}><span class="track"></span><span class="state">${v ? 'On' : 'Off'}</span></label>`;
+    if (f.type === 'choice') return `<span class="field"><select name="${f.key}">${f.options.map((o) => `<option value="${o.value}" ${o.value === v ? 'selected' : ''}>${o.name}</option>`).join('')}</select></span>`;
+    if (f.type === 'text') return `<span class="field"><input class="${f.key === 'firefoxPath' || f.key === 'profileDir' ? 'path' : ''}" type="text" name="${f.key}" value="${esc(v)}" placeholder="${f.key === 'profileDir' ? esc(S.profile) : ''}" title="${esc(v || (f.key === 'profileDir' ? S.profile : ''))}" autocomplete="off" spellcheck="false"></span>`;
+    return `<span class="field${f.unit ? '' : ' nounit'}"><input type="number" name="${f.key}" value="${v}" inputmode="numeric" autocomplete="off"><span class="suf">${esc(f.unit || '')}</span></span>`;
+  };
+  const row = (f) => `<div class="set"><div><b>${esc(f.label)}</b><small>${esc(f.help)}</small>${defaultNote(f)}</div><div class="ctl">${control(f)}</div></div>`;
+  const body = groups.map((g) => {
+    const fields = S.fields.filter((f) => f.group === g.name);
+    if (!fields.length) return '';
+    return `<section class="group"><div class="gh"><h3>${esc(g.name)}</h3>${g.help ? `<p>${esc(g.help)}</p>` : ''}</div>${fields.map(row).join('')}</section>`;
+  }).join('');
+  $('#main').innerHTML = `<form id="form"><div class="page-head"><div><h2>Settings</h2><p class="mut">Timing, limits and checkout behaviour. Changes take effect when you save.</p></div>
+    <div class="actions"><span class="dirty" id="dirty" hidden>Unsaved changes</span><button type="button" class="ghost" data-a="defaults">Restore defaults</button><button class="pri" type="submit">Save changes</button></div></div>
+    ${body}
+    <section class="group"><div class="gh"><h3>Google Pay</h3><p>Sign in once in the checkout profile so checkout opens already signed in.</p></div>
+      <div class="set"><div><b>Checkout profile</b><small>Sign into Google in the Firefox window, then close Firefox normally.</small><small class="mono">${esc(S.profile)}</small></div>
+      <div class="ctl"><button type="button" data-a="google">Open Google sign-in</button></div></div></section></form>`;
+}
+function logView() {
+  render($('#main'), '<h2>Log</h2>' + (S.log.map((e) => `<div class="row" style="justify-content:flex-start;padding:6px 0;border-bottom:1px solid var(--line)"><span class="mut">${new Date(e.at).toLocaleTimeString()}</span><span class="${e.type === 'hold' ? 'ok' : e.type === 'fail' || e.type === 'error' ? 'bad' : ''}">${esc(e.text)}</span></div>`).join('') || '<div class="card mut">Nothing yet.</div>') +
+    (Object.keys(S.shows || {}).length ? '<h3>Now</h3>' + Object.entries(S.shows).map(([id, t]) => `<div>${esc(S.plan.shows[id]?.name || id)}: <span class="mut">${esc(t)}</span></div>`).join('') : ''));
+}
+function detailView() {
+  paused = false;
+  $('#main').innerHTML = '<div class="row"><h2>Detailed log</h2><button data-a="pause">Pause</button></div><div class="card" id="next"></div><p class="mut" id="dfile"></p><div id="dlist"></div>';
+  nextLine(); detailLines();
+}
+/** What the bot is waiting for right now, counting down. */
+function nextLine() {
+  const box = $('#next');
+  if (!box || !S) return;
+  const ms = S.next ? S.next.at - Date.now() - skew : 0;
+  const t = ms >= 60000 ? left(ms) : (Math.max(0, ms) / 1000).toFixed(1) + ' s';
+  box.innerHTML = !S.next ? '<span class="mut">Checking now…</span>' : `Next check in <b>${t}</b> <span class="mut">— ${esc(S.next.why)}</span>`;
+}
+async function detailLines() {
+  let d;
+  try { d = await api('detail'); } catch { return; }
+  if (!$('#dlist')) return;
+  const stamp = (at) => { const x = new Date(at); return x.toLocaleTimeString('en-GB') + '.' + String(x.getMilliseconds()).padStart(3, '0').slice(0, 2); };
+  $('#dfile').textContent = 'Newest first. Everything is also saved to ' + d.file;
+  render($('#dlist'), d.lines.map((e) => `<div class="line ${esc(e.type)}"><span class="mut">${stamp(e.at)}</span><span class="mut">${esc(e.type)}</span><span class="w">${esc(e.text)}${e.n > 1 ? ` <span class="mut">×${e.n}</span>` : ''}</span></div>`).join('') || '<div class="card mut">Nothing yet.</div>');
+}
+function accountsView() {
+  const list = S.accounts || [];
+  const rows = list.map((a) => `<div class="card row">
+    <div><b>${esc(a.name || a.email)}</b><div class="mut">${esc(a.email)}${a.active ? '' : ' · inactive'}</div></div>
+    <div class="row">
+      <label class="switch"><input type="checkbox" data-a="active" data-id="${esc(a.id)}" ${a.active ? 'checked' : ''}><span class="track"></span><span class="state">${a.active ? 'Active' : 'Inactive'}</span></label>
+      <button class="ghost" data-a="removeacc" data-id="${esc(a.id)}">Remove</button>
+    </div></div>`).join('');
+  $('#main').innerHTML = `<h2>Accounts</h2><p class="mut">Every request is sent with one account, picked at random from the <b>active</b> ones. Turning an account off keeps it signed in but stops it being used.</p>
+    ${rows || '<div class="card mut">No accounts yet. Add one below.</div>'}
+    ${loginStep === 1
+      ? `<form id="login" class="card"><p class="mut">One e-mail per line (commas work too). Each one gets its own code.</p><textarea name="emails" rows="4" placeholder="you@mail.com&#10;other@mail.com" required></textarea><div class="row" style="justify-content:flex-end;margin-top:8px"><button class="pri">Ask for code</button></div></form>`
+      : `<form id="login" class="card"><p class="mut">Type the code each e-mail was sent. Leave a row empty to skip it.</p>${loginRows.map((r, i) => `<div class="row login-row"><span>${esc(r.email)}</span>${r.error ? `<span class="bad">${esc(r.error)}</span>` : `<span><input name="code-${i}" placeholder="Code" autocomplete="one-time-code" value="${esc(r.code || '')}">${r.note ? ` <span class="bad">${esc(r.note)}</span>` : ''}</span>`}</div>`).join('')}<div class="row" style="justify-content:flex-end;margin-top:8px"><button type="button" data-a="again">Back</button><button class="pri">Log in</button></div></form>`}
+    <h3>App</h3><div class="row"><button data-a="quit">Quit Rush Desk</button><button class="ghost" data-a="logout">Remove all accounts</button></div>
+    <p class="mut">Closing this window leaves the bot running. Quit stops it.</p>`;
+}
+
+function proxiesView() {
+  const list = S.proxies || [];
+  $('#main').innerHTML = `<div class="page-head"><div><h2>Proxies</h2><p class="mut">One proxy per line. Every request is sent through a random one; when a hold lands, its checkout opens in Firefox through that same proxy. Supported: <b>http://</b>, <b>https://</b> and <b>socks5://</b>, optionally with <b>user:pass@</b>. Lines that don't parse are ignored. Empty list = no proxy.</p></div></div>
+    <form id="proxyform" class="card"><textarea name="proxies" rows="10" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace;font-size:12.5px">${esc(list.join('\n'))}</textarea>
+    <div class="row" style="margin-top:10px"><span class="mut">${list.length} proxy${list.length === 1 ? '' : 'ies'} saved</span><button class="pri">Save proxies</button></div></form>`;
+}
+
+document.addEventListener('click', (e) => {
+  clickedBtn = null;
+  const t = e.target.closest('[data-tab]'); if (t) return go(t.dataset.tab);
+  const b = e.target.closest('[data-a]'); if (!b) return;
+  clickedBtn = b.tagName === 'BUTTON' ? b : null;
+  const a = b.dataset.a, id = b.dataset.id;
+  if (a === 'defaults') return fillDefaults();
+  if (a === 'pause') { paused = !paused; b.textContent = paused ? 'Resume' : 'Pause'; b.classList.toggle('pri', paused); return; }
+  if (a === 'arm') return act(() => api('plan/armed', { armed: !S.plan.armed }));
+  if (a === 'open') return act(async () => { toast('Opening checkout…'); await api('hold/open', { accountId: id }); });
+  if (a === 'finish') return act(() => api('hold/finish', { accountId: id }));
+  if (a === 'reset') return act(async () => { await api('plan/reset', {}); toast('Progress reset'); });
+  if (a === 'remove') return act(async () => { await api('plan/remove', { showId: id }); S = await api('state'); draw(); });
+  if (a === 'reload') { showCache = {}; for (const k in winCache) delete winCache[k]; return draw(); }
+  if (a === 'toggle') { openShows.has(id) ? openShows.delete(id) : openShows.add(id); return showList(); }
+  if (a === 'star') return act(async () => { await api('star', { showId: id, on: !S.stars.includes(id) }); S = await api('state'); showList(); });
+  if (a === 'add') return act(async () => { await api('plan/cell', { showId: id, name: findShow(id).name, time: 'any', value: 2 }); S = await api('state'); await showTimes(id); toast('Added to the plan'); });
+  if (a === 'hold') return act(async () => { b.disabled = true; try { await api('hold/now', { showId: id, name: findShow(id).name, showtimeId: b.dataset.w, want: $('#n-' + CSS.escape(b.dataset.w)).value }); toast('Hold placed'); } finally { b.disabled = false; } });
+  if (a === 'orders') return act(async () => { myOrders = null; draw(); });
+  if (a === 'share') return jobRun('Publishing ticket link', 'This takes about 30 seconds: the page is uploaded to Firebase.', () => api('ticket/share', { id }), (r) => (r.opened > 1 ? `Opened ${r.opened} ticket links` : 'Opened the ticket link'));
+  if (a === 'pdf') return jobRun('Making PDF', 'The PDF opens in your browser when it is ready.', () => api('ticket/pdf', { id }), (r) => (r.opened > 1 ? `Opened ${r.opened} PDFs` : 'Opened the PDF in your browser'));
+  if (a === 'jobmin') { const j = jobs.get(Number(id)); if (j) { j.min = !j.min; jobsDraw(); } return; }
+  if (a === 'jobclose') { jobs.delete(Number(id)); jobsDraw(); return; }
+  if (a === 'qr') { openTickets.has(id) ? openTickets.delete(id) : openTickets.add(id); return renderTickets(); }
+  if (a === 'google') return act(async () => { await api('browser/google', {}); toast('Firefox is opening'); });
+  if (a === 'again') { loginStep = 1; loginRows = []; return draw(); }
+  if (a === 'removeacc') return act(async () => { await api('accounts/remove', { id }); S = await api('state'); draw(); toast('Account removed'); });
+  if (a === 'logout') { if (!confirm('Remove every account? Each one would have to be logged in again to be used.')) return; return act(async () => { await api('logout', {}); loginStep = 1; showCache = {}; S = await api('state'); draw(); }); }
+  if (a === 'quit') { if (!confirm('Close the bot? It stops completely: no checks run and held tickets are not finished for you.')) return; return act(async () => { await api('quit', {}); document.body.innerHTML = '<main><h2>Rush Desk has stopped</h2><p class="mut">You can close this window.</p></main>'; }); }
+});
+document.addEventListener('change', (e) => {
+  clickedBtn = null;
+  if (e.target.id === 'city') { const city = e.target.value; return act(async () => { await api('settings', { city }); S = await api('state'); draw(); }); }
+  const acc = e.target.closest('input[data-a="active"]');
+  if (acc) { syncAccountSwitch(acc); return act(async () => { await api('accounts/toggle', { id: acc.dataset.id, active: acc.checked }); S = await api('state'); draw(); }); }
+  if (e.target.closest('#form')) { if (e.target.type === 'checkbox') syncSwitch(e.target); markDirty(true); }
+  const k = e.target.closest('[data-carts]');
+  if (k) return act(async () => { await api('plan/carts', { showId: k.dataset.carts, carts: k.value }); S = await api('state'); toast('Saved'); });
+  const ct = e.target.closest('[data-cart-time]');
+  if (ct) return act(async () => { await api('plan/cart-time', { showId: ct.dataset.cartTime, time: ct.dataset.time, carts: ct.value }); S = await api('state'); toast('Saved'); });
+  const c = e.target.closest('[data-cell]');
+  if (c) act(async () => { await api('plan/cell', { showId: c.dataset.cell, time: c.dataset.time, name: c.dataset.name, value: c.value === '' ? null : c.value }); toast('Saved'); });
+});
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'q') { query = e.target.value; showList(); }
+  else if (e.target.closest('#form')) markDirty(true);
+});
+document.addEventListener('submit', (e) => {
+  clickedBtn = null;
+  e.preventDefault();
+  const f = e.target;
+  if (f.id === 'proxyform') return act(async () => { await api('proxies', { list: f.elements.proxies.value.split(/\r?\n/) }); S = await api('state'); toast('Proxies saved'); });
+  if (f.id === 'form') {
+    const body = {};
+    for (const x of S.fields) { const el = f.elements[x.key]; body[x.key] = x.type === 'toggle' ? el.checked : el.value; }
+    return act(async () => { await api('settings', body); S = await api('state'); settingsView(); toast('Settings saved'); });
+  }
+  if (f.id === 'login') return act(async () => {
+    if (loginStep === 1) {
+      const emails = [...new Set(f.elements.emails.value.split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean))];
+      if (!emails.length) throw new Error('Enter at least one e-mail');
+      const { results } = await api('login/request', { emails });
+      loginRows = results.map((r) => ({ email: r.email, error: r.ok ? '' : r.error }));
+      loginStep = 2;
+      const failed = results.filter((r) => !r.ok).length;
+      toast(failed ? `Code asked for ${results.length - failed} of ${results.length}. ${failed} failed, see below.` : 'Codes sent');
+      return draw();
+    }
+    // Save the codes typed so far, so a failed row does not lose the others.
+    loginRows.forEach((r, i) => { if (!r.error) r.code = (f.elements['code-' + i]?.value || '').trim(); });
+    const todo = loginRows.filter((r) => !r.error && r.code);
+    if (!todo.length) throw new Error('Type at least one code');
+    let added = 0;
+    for (const r of todo) {
+      try { await api('login/verify', { email: r.email, code: r.code }); r.done = true; added++; r.note = ''; }
+      catch (e) { r.note = e.message; }
+    }
+    loginRows = loginRows.filter((r) => !r.done);
+    if (added) { showCache = {}; S = await api('state'); }
+    if (!loginRows.length) { loginStep = 1; go('accounts'); toast(added === 1 ? 'Account added' : `${added} accounts added`); return; }
+    draw();
+    toast(added ? `${added} added, the rest need attention` : 'No account added. See the errors below.');
+  });
+});
+
+setInterval(refresh, 1000);
+setInterval(() => { if (tab === 'detail') nextLine(); }, 100);
+setInterval(tickCounts, 250);
+refresh().then(() => { if (!S.loggedIn) tab = 'accounts'; header(); draw(); });
+</script>
+</body>
+</html>

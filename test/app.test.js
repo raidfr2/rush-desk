@@ -1,0 +1,199 @@
+const test = require('node:test'), assert = require('node:assert/strict');
+const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), http = require('node:http');
+const { openStore } = require('../src/store');
+const fakePublisher = { publish: async (pages) => pages.map((p) => `https://pub.test/${p.key}/`) };
+const { createApp } = require('../src/app');
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'rd-app-'));
+
+test('the store starts empty, keeps what is saved, and survives a damaged file', () => {
+  const dir = tmp();
+  const a = openStore(dir);
+  assert.deepEqual(a.plan, { armed: false, shows: {} });
+  a.plan.armed = true;
+  a.accounts.push({ email: 'x@y.z', active: true });
+  a.save();
+  assert.equal(openStore(dir).plan.armed, true);
+  assert.equal(openStore(dir).accounts[0].email, 'x@y.z');
+  fs.writeFileSync(path.join(dir, 'plan.json'), '{broken');
+  assert.deepEqual(openStore(dir).plan, { armed: false, shows: {} });
+});
+
+async function start() {
+  const store = openStore(tmp());
+  store.accounts = [{ id: 'a1', email: 'me@x.com', name: 'Me', accessToken: 'SECRET', refreshToken: 'SECRET2', customerId: 'c', active: true }];
+  const calls = [];
+  const client = {
+    loggedIn: () => store.accounts.some((a) => a.active && a.customerId),
+    accounts: () => store.accounts.map((a) => ({ id: a.id, email: a.email, name: a.name, active: a.active })),
+    shows: async (city) => { calls.push(['shows', city]); return []; },
+    windows: async () => [{ showtimeId: 'w9', date: 'd', time: '19:00' }],
+    loginRequest: async (email) => calls.push(['loginRequest', email]),
+    loginVerify: async (email, code) => calls.push(['loginVerify', email, code]),
+    toggle: (id, active) => { const a = store.accounts.find((x) => x.id === id); if (a) a.active = active; },
+    remove: (id) => { store.accounts = store.accounts.filter((x) => x.id !== id); },
+    logoutAll: () => { store.accounts = []; },
+  };
+  const engine = { state: () => ({ headline: 'Watching', shows: {} }), kick: () => calls.push('kick'), forget: () => {}, finishHold: async () => calls.push('finish'),
+    holdNow: async (a) => { calls.push(['hold', a.window.showtimeId, a.want]); return { holdId: 1 }; } };
+  const checkout = { open: async () => calls.push('open'), visit: async (u) => calls.push(['visit', u]), profile: () => 'P' };
+  const server = createApp({ store, client, engine, checkout, ui: '<h1>ui</h1>', quit: () => calls.push('quit') });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  server.unref();   // a failing test must not leave the run hanging on an open server
+  const port = server.address().port;
+  const req = (method, route, body, headers = {}) => new Promise((resolve, reject) => {
+    const r = http.request({ host: '127.0.0.1', port, method, path: route, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers } }, (res) => {
+      let t = '';
+      res.on('data', (d) => (t += d));
+      res.on('end', () => resolve({ status: res.statusCode, text: t, json: t.startsWith('{') || t.startsWith('[') ? JSON.parse(t) : null }));
+    });
+    r.on('error', reject);
+    r.end(body ? JSON.stringify(body) : undefined);
+  });
+  return { store, calls, req, port, close: () => server.close() };
+}
+
+test('serves the page and a state that never includes login tokens', async () => {
+  const s = await start();
+  assert.match((await s.req('GET', '/')).text, /ui/);
+  const state = await s.req('GET', '/api/state');
+  assert.equal(state.json.accounts[0].email, 'me@x.com');
+  assert.equal(state.json.accounts[0].active, true);
+  assert.ok(!state.text.includes('SECRET'));
+  s.close();
+});
+
+test('plan cells are cleaned, and an empty show is dropped', async () => {
+  const s = await start();
+  await s.req('POST', '/api/plan/cell', { showId: '5', name: 'Show', time: '19:00', value: '2' });
+  assert.equal(s.store.plan.shows['5'].cells['19:00'], 2);
+  await s.req('POST', '/api/plan/cell', { showId: '5', name: 'Show', time: '19:00', value: null });
+  assert.equal(s.store.plan.shows['5'], undefined);
+  s.close();
+});
+
+test('settings posted from the page are saved exactly as entered', async () => {
+  const s = await start();
+  const r = await s.req('POST', '/api/settings', { retryOpenMs: 5, maxFails: 999 });
+  assert.equal(r.json.retryOpenMs, 5);
+  assert.equal(s.store.settings.maxFails, 999);
+  assert.equal((await s.req('POST', '/api/settings', { retryEarlyMs: -5 })).json.retryEarlyMs, 0);
+  s.close();
+});
+
+test('an account can be deactivated and later removed without losing other accounts', async () => {
+  const s = await start();
+  s.store.accounts.push({ id: 'a2', email: 'two@x.com', accessToken: 'T2', customerId: 'c2', active: true });
+  await s.req('POST', '/api/accounts/toggle', { id: 'a1', active: false });
+  assert.equal(s.store.accounts.find((a) => a.id === 'a1').active, false);
+  assert.equal(s.store.accounts.find((a) => a.id === 'a1').accessToken, 'SECRET');   // stays signed in
+  assert.equal((await s.req('GET', '/api/state')).json.loggedIn, true);             // the other account is still active
+  await s.req('POST', '/api/accounts/remove', { id: 'a1' });
+  assert.deepEqual(s.store.accounts.map((a) => a.id), ['a2']);
+  s.close();
+});
+
+test('a manual hold uses the window looked up on the server', async () => {
+  const s = await start();
+  const r = await s.req('POST', '/api/hold/now', { showId: '5', name: 'Show', showtimeId: 'w9', want: 2 });
+  assert.equal(r.status, 200);
+  assert.deepEqual(s.calls[0], ['hold', 'w9', 2]);
+  s.close();
+});
+
+test('other websites cannot drive the app', async () => {
+  const s = await start();
+  assert.equal((await s.req('GET', '/api/state', null, { Host: 'evil.example' })).status, 403);
+  assert.equal((await s.req('POST', '/api/plan/armed', { armed: true }, { Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await s.req('POST', '/api/plan/armed', null, { 'Content-Type': 'text/plain' })).status, 415);
+  assert.equal(s.store.plan.armed, false);
+  s.close();
+});
+
+test("the show list is for the city saved in Settings", async () => {
+  const s = await start();
+  await s.req("POST", "/api/settings", { city: "2" });
+  s.calls.length = 0;
+  await s.req("GET", "/api/shows");
+  assert.deepEqual(s.calls[0], ["shows", "2"]);
+  s.close();
+});
+
+test("starred shows are remembered until unstarred", async () => {
+  const s = await start();
+  await s.req("POST", "/api/star", { showId: "5", on: true });
+  await s.req("POST", "/api/star", { showId: "7", on: true });
+  await s.req("POST", "/api/star", { showId: "5", on: true });
+  assert.deepEqual((await s.req("GET", "/api/state")).json.stars, ["5", "7"]);
+  assert.deepEqual(openStore(s.store.dir).stars.ids, ["5", "7"]);
+  await s.req("POST", "/api/star", { showId: "5", on: false });
+  assert.deepEqual(s.store.stars.ids, ["7"]);
+  assert.equal((await s.req("POST", "/api/star", { showId: "x", on: true })).status, 400);
+  s.close();
+});
+
+test('the detailed log is served to the page', async () => {
+  const s = await start();
+  s.store.detail('wait', 'Waiting 1 s');
+  const r = await s.req('GET', '/api/detail');
+  assert.equal(r.json.lines[0].text, 'Waiting 1 s');
+  assert.match(r.json.file, /detail\.log$/);
+  s.close();
+});
+
+test('a ticket page shows its codes, and Share publishes it', async () => {
+  const opened = [];
+  const order = { id: '77', show: 'Show <b>x</b>', venue: 'Venue', seats: 2, section: 'Orch', row: 'A', seatNumbers: ['1', '2'], confirmation: 'C1', at: Date.parse('2026-12-04T20:30:00-05:00'), barcodes: [{ type: 'QR', image: 'https://img.ttix.io/prod/x.png' }] };
+  const client = { loggedIn: () => true, accounts: () => [], orders: async () => ({ orders: [order], errors: [] }) };
+  const server = createApp({ store: openStore(tmp()), client, engine: { state: () => ({}) }, checkout: {}, ui: '', quit: () => {}, openUrl: (u) => opened.push(u), publisher: fakePublisher });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  server.unref();
+  const port = server.address().port;
+  const get = (p) => new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port, path: p }, (res) => { let t = ''; res.on('data', (d) => (t += d)); res.on('end', () => resolve({ status: res.statusCode, text: t })); }).on('error', reject));
+  const post = (p, body) => new Promise((resolve, reject) => {
+    const r = http.request({ host: '127.0.0.1', port, method: 'POST', path: p, headers: { 'Content-Type': 'application/json' } }, (res) => { let t = ''; res.on('data', (d) => (t += d)); res.on('end', () => resolve({ status: res.statusCode, text: t })); });
+    r.on('error', reject); r.end(JSON.stringify(body));
+  });
+  try {
+    const page = await get('/ticket/77');
+    assert.equal(page.status, 200);
+    assert.match(page.text, /<img src="https:\/\/img\.ttix\.io\/prod\/x\.png"/);
+    assert.match(page.text, /Show &lt;b&gt;x&lt;\/b&gt;/);
+    assert.equal((await get('/ticket/999')).status, 404);
+    assert.equal((await get('/ticket/abc')).status, 404);
+    assert.equal((await post('/api/ticket/share', { id: '77' })).status, 200);
+    assert.deepEqual(opened, ['https://pub.test/77-0/']);
+    assert.equal((await post('/api/ticket/share', { id: '999' })).status, 400);
+    assert.equal(opened.length, 1);
+  } finally { server.close(); }
+});
+
+test('a multi-ticket order shares one link per ticket, each page showing one code', async () => {
+  const opened = [];
+  const order = { id: '88', show: 'Two', venue: 'V', seats: 2, section: 'Orch', row: 'A', seatNumbers: ['21', '22'], confirmation: 'C2', at: Date.parse('2026-12-04T20:30:00-05:00'), barcodes: [{ type: 'QR', image: 'https://img.ttix.io/prod/a.png' }, { type: 'QR', image: 'https://img.ttix.io/prod/b.png' }] };
+  const client = { loggedIn: () => true, accounts: () => [], orders: async () => ({ orders: [order], errors: [] }) };
+  const server = createApp({ store: openStore(tmp()), client, engine: { state: () => ({}) }, checkout: {}, ui: '', quit: () => {}, openUrl: (u) => opened.push(u), publisher: fakePublisher });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  server.unref();
+  const port = server.address().port;
+  const get = (p) => new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port, path: p }, (res) => { let t = ''; res.on('data', (d) => (t += d)); res.on('end', () => resolve({ status: res.statusCode, text: t })); }).on('error', reject));
+  const post = (p, body) => new Promise((resolve, reject) => {
+    const r = http.request({ host: '127.0.0.1', port, method: 'POST', path: p, headers: { 'Content-Type': 'application/json' } }, (res) => { let t = ''; res.on('data', (d) => (t += d)); res.on('end', () => resolve({ status: res.statusCode, text: t })); });
+    r.on('error', reject); r.end(JSON.stringify(body));
+  });
+  try {
+    const p0 = await get('/ticket/88');
+    assert.equal(p0.status, 200);
+    assert.match(p0.text, /img\.ttix\.io\/prod\/a\.png/);
+    assert.doesNotMatch(p0.text, /img\.ttix\.io\/prod\/b\.png/);
+    assert.match(p0.text, /Ticket 1 of 2/);
+    assert.match(p0.text, /Seat 21/);
+    const p1 = await get('/ticket/88/1');
+    assert.match(p1.text, /img\.ttix\.io\/prod\/b\.png/);
+    assert.doesNotMatch(p1.text, /img\.ttix\.io\/prod\/a\.png/);
+    assert.match(p1.text, /Ticket 2 of 2/);
+    assert.match(p1.text, /Seat 22/);
+    assert.equal((await post('/api/ticket/share', { id: '88' })).status, 200);
+    assert.deepEqual(opened, ['https://pub.test/88-0/', 'https://pub.test/88-1/']);
+  } finally { server.close(); }
+});

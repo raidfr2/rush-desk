@@ -1,0 +1,112 @@
+const test = require('node:test'), assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const { createClient } = require('../src/tt');
+
+// Stand-in for the network: answers by "METHOD /path", records requests.
+function setup(routes, account = { email: 'a@b.c', accessToken: 'tok', refreshToken: 'ref', customerId: 'cus', expiresAt: Date.now() + 3600e3 }) {
+  const seen = [], store = { account, save() {} };
+  const fetch = async (url, o = {}) => {
+    const u = new URL(url), key = `${o.method || 'GET'} ${u.pathname}`;
+    seen.push({ key, headers: o.headers, body: o.body, url });
+    let r = routes[key]; if (Array.isArray(r)) r = r.shift();
+    if (r instanceof Error) throw r;
+    r ||= { status: 404, json: {} };
+    return { status: r.status || 200, text: async () => JSON.stringify(r.json || {}) };
+  };
+  return { client: createClient({ store, fetch, settings: () => ({ requestTimeoutMs: 5000 }) }), seen, store };
+}
+
+test('requests carry the app headers and the login token', async () => {
+  const { client, seen } = setup({ 'GET /api/v2/shows/7/showtimes': { json: { data: [] } }, 'GET /api/v2/shows/7/showtimes/with_rush_availability': { json: { data: [] } } });
+  await client.windows('7');
+  const h = seen[0].headers;
+  assert.equal(h['X-TT-Key'], crypto.createHash('sha1').update('marathon' + h['X-TT-Time']).digest('hex'));
+  assert.equal(h.Authorization, 'Bearer tok');
+});
+
+test('windows use the logged-in seat counts, drop closed ones and sort by opening', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const rt = (opens, closes, q) => ({ availableAfterEpoch: opens, availableUntilEpoch: closes, quantityAvailable: q, maxTickets: 2, minTickets: 1 });
+  const { client } = setup({
+    'GET /api/v2/shows/7/showtimes': { json: { data: [
+      { id: 2, localDate: 'd', localTime: '19:00', rushTickets: rt(now + 500, now + 900, 1) },
+      { id: 1, localDate: 'd', localTime: '14:00', rushTickets: rt(now + 10, now + 900, 1) },
+      { id: 3, localTime: '10:00', rushTickets: rt(1, 2, 1) },
+      { id: 4, localTime: '11:00' }] } },
+    'GET /api/v2/shows/7/showtimes/with_rush_availability': { json: { data: [{ id: 2, rushTickets: rt(now + 500, now + 900, 9) }] } },
+  });
+  const w = await client.windows('7');
+  assert.deepEqual(w.map((x) => x.showtimeId), ['1', '2']);
+  assert.equal(w[1].seats, 9);
+});
+
+test('a hold returns its id, expiry and checkout link, asking for the exact count', async () => {
+  const exp = Math.floor(Date.now() / 1000) + 300;
+  const { client, seen } = setup({ 'POST /api/v2/holds': { status: 201, json: { data: { id: 55, expiresAt: exp } } } });
+  const h = await client.hold('99', 2);
+  assert.equal(h.holdId, 55);
+  assert.equal(h.expiresAt, exp * 1000);
+  assert.equal(h.url, 'https://www.todaytix.com/checkout/basket?holdId=55');   // plain website checkout: it opens in a real browser
+  assert.deepEqual(JSON.parse(seen[0].body), { holdType: 'RUSH', showtime: '99', numTickets: '2', customer: 'cus' });
+});
+
+test('refusals are sorted into kinds the engine understands', async () => {
+  const cases = [[400, 'AllSeatsInOtherUserCarts', 'busy'], [400, 'DuplicateEntry', 'busy'], [400, 'RushSoldOut', 'terminal'], [400, 'SalesClosed', 'terminal'],
+    [400, 'RushAlreadyMadePurchase', 'terminal'], [400, 'InvalidNumberOfSeats', 'seats'], [429, 'x', 'rate'], [503, 'x', 'net'], [403, 'NotUnlocked', 'refused']];
+  for (const [status, code, kind] of cases) {
+    const { client } = setup({ 'POST /api/v2/holds': { status, json: { error: code, message: code } } });
+    await assert.rejects(client.hold('1', 2), (e) => e.kind === kind, `${status} ${code}`);
+  }
+  const { client } = setup({ 'POST /api/v2/holds': new Error('socket hang up') });
+  await assert.rejects(client.hold('1', 2), (e) => e.kind === 'net');
+});
+
+test('an expired token is refreshed once and the request repeated', async () => {
+  const { client, store, seen } = setup({
+    'POST /api/v2/customers/me/rushGrants': [{ status: 401 }, { status: 201, json: {} }],
+    'POST /oauth/v1/token': { json: { access_token: 'new', refresh_token: 'ref2', expires_in: 3600 } },
+  });
+  await client.unlock('7');
+  assert.equal(store.account.accessToken, 'new');
+  assert.equal(seen.at(-1).headers.Authorization, 'Bearer new');
+});
+
+test('logging in with the e-mailed code saves the account', async () => {
+  const { client, store } = setup({
+    'POST /api/v2/login': { json: {} },
+    'POST /api/v2/accessTokens': { status: 201, json: { data: { accessToken: 'A', refreshToken: 'R', expiresIn: 3600 } } },
+    'GET /api/v2/customers/me': { json: { data: { id: 'C1', firstName: 'Sam', lastName: 'Lee' } } },
+  }, {});
+  await client.loginRequest(' Me@X.com ');
+  await client.loginVerify('me@x.com', '123456');
+  assert.equal(store.account.email, 'me@x.com');
+  assert.equal(store.account.customerId, 'C1');
+  assert.equal(store.account.name, 'Sam Lee');
+  assert.equal(client.loggedIn(), true);
+  client.logout();
+  assert.equal(client.loggedIn(), false);
+});
+
+test('the show list asks TodayTix only for rush and lottery shows of the chosen city', async () => {
+  const { client, seen } = setup({ 'GET /api/v2/shows': { json: { data: [{ id: 2, name: 'Zed', isRushActive: true }, { id: 1, name: 'Abba', isRushActive: true }, { id: 3, name: 'Lotto', isRushActive: false }] } } });
+  const list = await client.shows('2');
+  const q = new URL(seen[0].url).searchParams;
+  assert.equal(q.get('areAccessProgramsActive'), '1');
+  assert.equal(q.get('location'), '2');
+  assert.equal(q.get('timezone'), 'Europe/London');
+  assert.deepEqual(list.map((s) => s.name), ['Abba', 'Zed']);
+});
+
+test('orders are mapped from TodayTix My Orders into plain rows', async () => {
+  const { client, seen } = setup({ 'GET /api/v2/orders': { json: { data: [{
+    id: 24522555, status: 'CHARGED', confirmationNumber: 'T1', numSeats: 2, purchaseDatetime: '2026-12-04T09:08:13-05:00',
+    show: { name: 'Pre-Existing Condition', theater: { name: 'Some Theater' } },
+    showtime: { localDate: '2026-12-04', localTime: '20:30' }, showDatetime: '2026-12-04T20:30:00-05:00',
+    seatsInfo: { sectionName: 'Orchestra', row: 'A', seats: ['10', '12'] },
+  }] } } });
+  const [o] = await client.orders();
+  assert.equal(seen[0].key, 'GET /api/v2/orders');
+  assert.deepEqual({ show: o.show, venue: o.venue, date: o.date, time: o.time, seats: o.seats, section: o.section, row: o.row, seatNumbers: o.seatNumbers, status: o.status, confirmation: o.confirmation },
+    { show: 'Pre-Existing Condition', venue: 'Some Theater', date: '2026-12-04', time: '20:30', seats: 2, section: 'Orchestra', row: 'A', seatNumbers: ['10', '12'], status: 'CHARGED', confirmation: 'T1' });
+  assert.equal(o.at, Date.parse('2026-12-04T20:30:00-05:00'));
+});

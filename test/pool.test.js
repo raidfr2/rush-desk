@@ -1,0 +1,132 @@
+const test = require('node:test'), assert = require('node:assert/strict');
+const { createPool } = require('../src/pool');
+
+function acc(over = {}) {
+  return {
+    id: 'a', email: 'a@b.c', name: '', accessToken: 'tok', refreshToken: 'ref', customerId: 'cus',
+    expiresAt: Date.now() + 3600e3, active: true, ...over,
+  };
+}
+
+function setup(accounts, { fetch } = {}) {
+  const store = { accounts, save() {} };
+  const seen = [];
+  const net = fetch || (async (url, o = {}) => {
+    const u = new URL(url);
+    seen.push({ method: o.method || 'GET', path: u.pathname, authorization: o.headers && o.headers.Authorization });
+    return { status: 201, text: async () => JSON.stringify({ data: { id: 'h1', expiresAt: Math.floor(Date.now() / 1000) + 300 } }) };
+  });
+  const pool = createPool({ store, settings: () => ({ requestTimeoutMs: 5000 }), fetch: net });
+  return { pool, store, seen };
+}
+
+test('inactive accounts are never used, and every hold names the account it used', async () => {
+  const on = acc({ id: 'on', accessToken: 'TOK-ON' });
+  const off = acc({ id: 'off', accessToken: 'TOK-OFF', active: false });
+  const { pool, seen } = setup([on, off]);
+  assert.equal(pool.loggedIn(), true);
+  for (let i = 0; i < 10; i++) {
+    const h = await pool.hold('99', 2);
+    assert.equal(h.accountId, 'on');
+  }
+  assert.ok(seen.every((r) => r.authorization === 'Bearer TOK-ON'));
+});
+
+test('no active account means no requests are sent', async () => {
+  const { pool } = setup([acc({ id: 'off', active: false })]);
+  assert.equal(pool.loggedIn(), false);
+  await assert.rejects(pool.hold('99', 2), (e) => e.kind === 'terminal');
+});
+
+test('activeAccounts lists only signed-in active accounts, without tokens', async () => {
+  const { pool } = setup([acc({ id: 'on', email: 'on@x.io' }), acc({ id: 'off', active: false }), acc({ id: 'nologin', accessToken: '', customerId: '' })]);
+  const list = pool.activeAccounts();
+  assert.deepEqual(list.map((x) => x.id), ['on']);
+  assert.ok(list.every((x) => x.accessToken === undefined && x.refreshToken === undefined));
+});
+
+test('toggling off keeps the login, removing deletes it', async () => {
+  const a = acc({ id: 'a' });
+  const { pool, store } = setup([a]);
+  await pool.toggle('a', false);
+  assert.equal(store.accounts[0].active, false);
+  assert.equal(store.accounts[0].accessToken, 'tok');   // still signed in
+  assert.equal(pool.loggedIn(), false);
+  await pool.remove('a');
+  assert.equal(store.accounts.length, 0);
+});
+
+test('authCookie reads the named account, and accounts() never exposes tokens', async () => {
+  const { pool } = setup([acc({ id: 'a', accessToken: 'AAA' }), acc({ id: 'b', accessToken: 'BBB', refreshToken: 'RRR' })]);
+  assert.equal(JSON.parse(await pool.authCookie('b')).access_token, 'BBB');
+  const list = pool.accounts();
+  assert.deepEqual(list.map((x) => x.id), ['a', 'b']);
+  assert.ok(list.every((x) => x.accessToken === undefined && x.refreshToken === undefined));
+});
+
+test('logging in with the e-mailed code adds a new active account', async () => {
+  const store = { accounts: [], save() {} };
+  const fetch = async (url, o = {}) => {
+    const key = `${o.method || 'GET'} ${new URL(url).pathname}`;
+    if (key === 'POST /api/v2/login') return { status: 200, text: async () => '{}' };
+    if (key === 'POST /api/v2/accessTokens') return { status: 201, text: async () => JSON.stringify({ data: { accessToken: 'A', refreshToken: 'R', expiresIn: 3600 } }) };
+    if (key === 'GET /api/v2/customers/me') return { status: 200, text: async () => JSON.stringify({ data: { id: 'C1', firstName: 'Sam', lastName: 'Lee' } }) };
+    return { status: 404, text: async () => '{}' };
+  };
+  const pool = createPool({ store, settings: () => ({ requestTimeoutMs: 5000 }), fetch });
+  await pool.loginRequest(' Me@X.com ');
+  await pool.loginVerify('me@x.com', '123456');
+  assert.equal(store.accounts.length, 1);
+  assert.equal(store.accounts[0].email, 'me@x.com');
+  assert.equal(store.accounts[0].name, 'Sam Lee');
+  assert.equal(store.accounts[0].active, true);
+  assert.equal(pool.loggedIn(), true);
+});
+
+test('a duplicate e-mail is refused', async () => {
+  const store = { accounts: [acc({ email: 'me@x.com' })], save() {} };
+  const pool = createPool({ store, settings: () => ({ requestTimeoutMs: 5000 }), fetch: async () => ({ status: 200, text: async () => '{}' }) });
+  await assert.rejects(pool.loginRequest('me@x.com'), /already added/);
+});
+
+test('orders come from every logged-in account, inactive ones included, and a failing account is reported', async () => {
+  const accounts = [
+    { id: 'a', email: 'a@x.io', accessToken: 'ta', customerId: 'ca', active: true },
+    { id: 'b', email: 'b@x.io', accessToken: 'tb', customerId: 'cb', active: false },
+    { id: 'c', email: 'c@x.io', accessToken: 'tc', customerId: 'cc', active: true },
+  ];
+  const fetch = async (url, o = {}) => {
+    const tok = o.headers.Authorization;
+    if (tok === 'Bearer tc') return { status: 500, text: async () => '{}' };
+    const who = tok.slice(7);
+    return { status: 200, text: async () => JSON.stringify({ data: [{ id: 1, status: 'CHARGED', numSeats: 1, show: { name: 'Show ' + who }, showtime: { localDate: '2026-12-05', localTime: '19:00' }, showDatetime: '2026-12-05T19:00:00-05:00' }] }) };
+  };
+  const pool = createPool({ store: { accounts, save() {} }, settings: () => ({ requestTimeoutMs: 5000 }), fetch });
+  const { orders, errors } = await pool.orders();
+  assert.deepEqual(orders.map((o) => [o.show, o.email]), [['Show ta', 'a@x.io'], ['Show tb', 'b@x.io']]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /^c@x\.io: /);
+});
+
+test('several e-mails can wait for their codes at the same time, and each logs in on its own', async () => {
+  const store = { accounts: [], save() {} };
+  const fetch = async (url, o = {}) => {
+    const key = `${o.method || 'GET'} ${new URL(url).pathname}`;
+    if (key === 'POST /api/v2/login') return { status: 200, text: async () => '{}' };
+    if (key === 'POST /api/v2/accessTokens') {
+      const body = JSON.parse(o.body);
+      if (body.code !== '111111' && body.code !== '222222') return { status: 400, text: async () => JSON.stringify({ error: { message: 'Wrong code' } }) };
+      return { status: 201, text: async () => JSON.stringify({ data: { accessToken: 'A' + body.code, refreshToken: 'R', expiresIn: 3600 } }) };
+    }
+    if (key === 'GET /api/v2/customers/me') return { status: 200, text: async () => JSON.stringify({ data: { id: 'C' + Math.random(), firstName: 'X', lastName: 'Y' } }) };
+    return { status: 404, text: async () => '{}' };
+  };
+  const pool = createPool({ store, settings: () => ({ requestTimeoutMs: 5000 }), fetch });
+  await pool.loginRequest('one@x.com');
+  await pool.loginRequest('two@x.com');
+  await assert.rejects(pool.loginVerify('one@x.com', '999999'), /Wrong code/);
+  await pool.loginVerify('two@x.com', '222222');
+  await pool.loginVerify('one@x.com', '111111');
+  assert.deepEqual(store.accounts.map((a) => a.email).sort(), ['one@x.com', 'two@x.com']);
+  await assert.rejects(pool.loginVerify('one@x.com', '111111'), /Ask for the code/);
+});

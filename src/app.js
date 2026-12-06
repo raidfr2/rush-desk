@@ -1,0 +1,354 @@
+'use strict';
+// The local web server behind the window. It only ever listens on this PC.
+const http = require('node:http');
+const { FIELDS, GROUPS, clean } = require('./settings');
+const { cleanCell, cleanCarts } = require('./plan');
+const { renderPdf } = require('./pdf');
+const { cleanList } = require('./proxy');
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/** One order's ticket, shown in the look of TodayTix's own mobile pass. Only this PC serves it. */
+function ticketPage(o, t = 0) {
+  const fmtTime = (t) => { const m = /^(\d{1,2}):(\d{2})/.exec(String(t || '')); if (!m) return t || ''; const H = +m[1]; return `${H % 12 || 12}:${m[2]} ${H < 12 ? 'AM' : 'PM'}`; };
+  const when = (o.date && o.time)
+    ? `${new Date(o.date + 'T12:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}, ${fmtTime(o.time)}`
+    : o.at
+      ? new Date(o.at).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+      : '';
+  const barcodes = o.barcodes || [];
+  const many = barcodes.length > 1;
+  const seat = (o.seatNumbers?.length === barcodes.length && o.seatNumbers[t] != null) ? String(o.seatNumbers[t]) : (o.seatNumbers?.length ? o.seatNumbers.join(', ') : '');
+  const where = [o.section, o.row && 'Row ' + o.row, seat && 'Seat ' + seat].filter(Boolean).join(', ');
+  const poster = o.image || '';
+  const glow = poster ? `<div class="glow"><img src="${esc(poster)}" alt=""></div>` : '';
+  const thumb = poster
+    ? `<img class="poster" src="${esc(poster)}" alt="">`
+    : '<span class="poster poster-fallback" aria-hidden="true"></span>';
+  const qr = barcodes[t]
+    ? `<figure class="qr-block"><img src="${esc(barcodes[t].image)}" alt="Ticket ${t + 1} code">${many ? `<figcaption>Ticket ${t + 1} of ${barcodes.length}${barcodes[t].type ? ' · ' + esc(barcodes[t].type) : ''}</figcaption>` : ''}</figure>`
+    : '<p class="mut">No ticket codes on this order yet.</p>';
+  const holder = o.name || o.email || '';
+  const address = o.address || '';
+  const showStart = o.time || (o.at ? new Date(o.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '');
+  const place = [o.venue, address].filter(Boolean).join(', ') || o.venue || o.show || '';
+  const dirs = encodeURIComponent(place);
+  const uber = encodeURIComponent(address || o.venue || o.show || '');
+  const cal = new URL('https://www.google.com/calendar/render');
+  cal.searchParams.set('action', 'TEMPLATE');
+  cal.searchParams.set('text', o.show || '');
+  cal.searchParams.set('location', place);
+  if (o.at) {
+    const s = new Date(o.at), e = new Date(o.at + 2 * 3600e3);
+    const pad = (n) => String(n).padStart(2, '0');
+    const fmt = (d) => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
+    cal.searchParams.set('dates', `${fmt(s)}/${fmt(e)}`);
+  }
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(o.show)} · your ticket</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b0615;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.page{position:relative;min-height:100vh;overflow:hidden}
+.glow{position:absolute;top:0;left:0;right:0;height:420px;overflow:hidden;background:rgba(255,255,255,.1);-webkit-mask-image:linear-gradient(180deg,#000 7px,rgba(0,0,0,.8)76px,rgba(0,0,0,.5)144px,rgba(0,0,0,.37)213px,rgba(0,0,0,.23)282px,rgba(0,0,0,.1)350px,transparent 419px);mask-image:linear-gradient(180deg,#000 7px,rgba(0,0,0,.8)76px,rgba(0,0,0,.5)144px,rgba(0,0,0,.37)213px,rgba(0,0,0,.23)282px,rgba(0,0,0,.1)350px,transparent 419px);pointer-events:none}
+.glow img{display:block;width:100%;height:100%;object-fit:cover;opacity:.46;filter:blur(48px) saturate(.25);transform:scale(1.5)}
+.shell{position:relative;z-index:1;max-width:540px;margin:0 auto;padding:0 12px 40px}
+.done{display:flex;justify-content:flex-end;padding:18px 14.5px 35px}
+.done button{margin:0;padding:0;border:0;background:none;color:#fff;font:inherit;font-size:14px;line-height:18px;font-weight:500;cursor:pointer}
+.stub{border-radius:24px;background:#16121e}
+.ticket{position:relative;padding:24px;background:#fff;color:#0b0615;border-radius:24px;overflow:hidden}
+.head{display:flex;align-items:flex-start;gap:12px;min-height:52px}
+.head-text{flex:1;min-width:0}
+.title{font-size:18px;line-height:22px;font-weight:700}
+.sub{margin-top:2px;font-size:14px;line-height:18px}
+.poster{width:52px;height:52px;border-radius:4px;object-fit:cover;object-position:center top;flex:0 0 auto}
+.poster-fallback{display:inline-block;background:linear-gradient(135deg,#fe104f,#fd0e77 55%,#fc0b9f)}
+.venue-line{position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px}
+.venue{min-width:0;font-size:14px;line-height:18px}
+.brand{flex:0 0 auto;color:#7a7a7a;font-size:14px;font-weight:700;letter-spacing:-.01em}
+.notch{position:absolute;top:100%;width:16px;height:16px;border-radius:50%;background:#16121e}
+.notch-l{left:-32px}.notch-r{right:-32px}
+.ticket-bar{margin-top:16px;padding:4px 10px;border-radius:8px 8px 0 0;background:linear-gradient(90deg,#fe104f 0%,#fd0e77 50%,#fc0b9f 100%);color:#fff;text-align:center;font-size:16px;line-height:21px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qr-wrap{position:relative;width:100%;max-width:300px;margin:27px auto}
+.qr-wrap img{width:100%;height:auto;display:block}
+.qr-block{width:100%}
+.scan{position:absolute;top:0;bottom:0;left:40px;width:10px;background:rgba(25,117,243,.5);animation:scan 1.7s cubic-bezier(.37,0,.63,1) infinite alternate;pointer-events:none}
+@keyframes scan{from{left:40px}to{left:calc(100% - 50px)}}
+.seat-row{display:flex;align-items:center;gap:12px;min-height:44px}
+.seat-text{font-size:16px;line-height:22px;flex:1;min-width:0}
+.wallet{display:flex;align-items:center;gap:9px;flex:0 0 auto;height:39px;padding:0 19px;border-radius:5px;background:#1e1e1e;color:#fff;user-select:none;font-size:14px;line-height:16px;letter-spacing:.01em}
+.wallet small{display:block;font-size:11px;line-height:13px}
+.qr-block{margin:0;text-align:center}
+.qr-block + .qr-block{margin-top:24px}
+figcaption{font-size:13px;margin-top:6px;color:rgba(0,0,0,.55)}
+.mut{color:rgba(0,0,0,.55)}
+.actions{display:grid;grid-template-columns:repeat(4,1fr);margin-top:20px;border-radius:24px;background:#16121e;overflow:hidden;height:80px}
+.action{display:flex;flex-direction:column;align-items:center;gap:7px;padding-top:18px;color:#b8b8b8;text-decoration:none;font-size:12px;line-height:16px;cursor:pointer}
+.card{display:block;margin-top:20px;border-radius:24px;background:#16121e;color:#fff;overflow:hidden}
+.map{display:block;height:132px;background:repeating-linear-gradient(35deg,#ececec 0 2px,#f6f6f6 2px 40px);position:relative;overflow:hidden}
+.map::before,.map::after{content:"";position:absolute;background:#fff;transform:rotate(-18deg)}
+.map::before{width:140%;height:24px;left:-20%;top:36%}
+.map::after{width:120%;height:16px;left:-10%;top:66%;transform:rotate(12deg)}
+.map-pin{position:absolute;left:50%;top:30px;width:30px;height:30px;margin-left:-15px;border-radius:50% 50% 50% 0;background:#ff1654;transform:rotate(-45deg);z-index:1}
+.map-pin::after{content:"";position:absolute;width:11px;height:11px;background:#fff;border-radius:50%;left:9.5px;top:9.5px}
+.card-body{padding:24px 24px 6px}
+.card-title{font-size:24px;line-height:26px;font-weight:700;letter-spacing:-.24px}
+.card-body .card-title{margin-bottom:18px}
+.grey{color:#b8b8b8}
+.link-row{display:flex;align-items:center;gap:12px;height:57px;border-top:1px solid #312d3a;color:#fff;text-decoration:none;font-size:16px;line-height:22px}
+.link-row span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.uber{font-size:19px;font-weight:700;letter-spacing:-.02em}
+.glance{padding:24px}
+.time-row{display:flex;align-items:center;gap:8px;margin-top:16px;font-size:16px;line-height:22px}
+.dot{width:8px;height:8px;margin:0 9px 0 1px;border-radius:50%;background:#b8b8b8;flex:0 0 auto}
+.divider{height:1px;background:#312d3a;margin:16px 0 24px}
+.seats-row{display:flex;align-items:center;gap:16px}
+.seats-text{flex:1;min-width:0}
+.plan-thumb{position:relative;flex:0 0 auto;width:79px;height:79px;margin:-8px 0;padding:0;border:0;border-radius:8px;background:#dfe2e6;overflow:hidden;cursor:pointer}
+.plan-zoom{position:absolute;right:5px;bottom:5px;display:flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;background:#16121e}
+.seats-label{color:#b8b8b8;font-size:14px;line-height:18px}
+.seats-value{margin-top:4px;font-size:16px;line-height:22px}
+.holder{margin-top:8px;color:#b8b8b8;font-size:14px;line-height:18px}
+.help{display:grid;grid-template-columns:1fr 1fr;gap:13px}
+.help .card{display:flex;flex-direction:column;gap:11px;height:111px;padding:20px;text-decoration:none;font-size:16px;line-height:22px}
+.code{text-align:center;color:#4d4658;font-size:11px;margin-top:22px;letter-spacing:.12em}
+.foot{padding:18px 6px 0;font-size:12px;color:#7b6a72;text-align:center}
+@media print{.done,.scan{display:none}}
+</style></head>
+<body><div class="page">${glow}
+<div class="shell">
+<div class="done"><button type="button" onclick="window.close()">Done</button></div>
+<div class="stub"><div class="ticket">
+<div class="head"><div class="head-text"><div class="title">${esc(o.show)}</div>${when ? `<div class="sub">${esc(when)}</div>` : ''}</div>${thumb}</div>
+<div class="venue-line"><div class="venue">${esc(o.venue || '')}</div><div class="brand">todaytix</div><span class="notch notch-l"></span><span class="notch notch-r"></span></div>
+<div class="ticket-bar">Your ticket${many ? ` · ${t + 1} of ${barcodes.length}` : ''}</div>
+<div class="qr-wrap">${qr}<span class="scan"></span></div>
+<div class="seat-row"><div class="seat-text">${esc(where || 'Your seats')}</div>
+<div class="wallet" aria-hidden="true"><svg width="26" height="20" viewBox="0 0 26 20"><rect width="26" height="20" rx="3.2" fill="#dedbce"></rect><rect x="1.6" y="1.6" width="22.8" height="6" rx="1.6" fill="#3c9bd8"></rect><rect x="1.6" y="4" width="22.8" height="6" rx="1.6" fill="#f5c543"></rect><rect x="1.6" y="6.4" width="22.8" height="6" rx="1.6" fill="#5bb75c"></rect><rect x="1.6" y="8.8" width="22.8" height="6" rx="1.6" fill="#ee6a5b"></rect><path d="M0 10.6h7.2c.9 0 1.5.5 1.9 1.3.7 1.5 2.1 2.5 3.9 2.5s3.2-1 3.9-2.5c.4-.8 1-1.3 1.9-1.3H26v6.2A3.2 3.2 0 0 1 22.8 20H3.2A3.2 3.2 0 0 1 0 16.8z" fill="#dedbce"></path></svg><span><small>Add to</small>Apple Wallet</span></div></div>
+</div></div>
+<div class="actions">
+<a class="action" target="_blank" rel="noreferrer" href="https://www.google.com/maps/search/?api=1&amp;query=${dirs}"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6.5-5.6-6.5-10.5a6.5 6.5 0 1 1 13 0C18.5 15.4 12 21 12 21z"></path><circle cx="12" cy="10.5" r="2.3"></circle></svg><span>Directions</span></a>
+<span class="action" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M9.5 14.5l5-5M10.5 9.5h4v4"></path></svg><span>Send tix</span></span>
+<a class="action" target="_blank" rel="noreferrer" href="https://support.todaytix.com/"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 1-4.6 16.7l-3.9.8.9-3.8A9 9 0 0 1 12 3z"></path><path d="M9.8 9.7a2.3 2.3 0 1 1 3.4 2c-.7.4-1.2.9-1.2 1.7"></path><path d="M12 16.4h.01"></path></svg><span>Help</span></a>
+<a class="action" target="_blank" rel="noreferrer" href="${esc(cal.toString())}"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="4"></rect><path d="M8 3v3M16 3v3M12 9.5v6M9 12.5h6"></path></svg><span>Calendar</span></a>
+</div>
+<div class="card">
+<a class="map" aria-label="Open in maps" target="_blank" rel="noreferrer" href="https://www.google.com/maps/search/?api=1&amp;query=${dirs}"><span class="map-pin"></span></a>
+<div class="card-body">
+<div class="card-title">${esc(o.venue || '')}</div>
+<a class="link-row" target="_blank" rel="noreferrer" href="https://www.google.com/maps/search/?api=1&amp;query=${dirs}"><span class="grey">${esc(address || o.venue || '')}</span><span>Open maps</span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg></a>
+<a class="link-row" target="_blank" rel="noreferrer" href="https://m.uber.com/ul/?action=setPickup&amp;pickup=my_location&amp;dropoff[formatted_address]=${uber}"><span class="uber">Uber</span><span>Order car</span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg></a>
+</div></div>
+<div class="card glance">
+<div class="card-title">Your show at a glance.</div>
+<div class="time-row"><span class="dot"></span><span>${esc(showStart)}</span><span class="grey">Show start</span></div>
+<div class="divider"></div>
+<div class="seats-row">
+<div class="seats-text">
+<div class="seats-label">Your seats</div>
+<div class="seats-value">${esc(where || '—')}</div>${holder ? `<div class="holder">${esc(holder)}</div>` : ''}
+</div>
+<button type="button" aria-label="Show my seat on the seating plan" class="plan-thumb"><svg viewBox="0 0 100 100" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Seating plan"><rect x="8" y="8" width="84" height="18" rx="3" fill="#adc0cf"></rect><text x="50" y="17" text-anchor="middle" dominant-baseline="central" font-size="10" font-weight="700" fill="#5b6b7c" font-family="Arial, Helvetica, sans-serif">STAGE</text><g fill="#e3e6ea"><circle cx="24" cy="40" r="4"></circle><circle cx="38" cy="40" r="4"></circle><circle cx="52" cy="40" r="4"></circle><circle cx="66" cy="40" r="4"></circle><circle cx="80" cy="40" r="4"></circle><circle cx="24" cy="54" r="4"></circle><circle cx="38" cy="54" r="4"></circle><circle cx="52" cy="54" r="4"></circle><circle cx="66" cy="54" r="4"></circle><circle cx="80" cy="54" r="4"></circle><circle cx="24" cy="68" r="4"></circle><circle cx="38" cy="68" r="4"></circle><circle cx="52" cy="68" r="4"></circle><circle cx="66" cy="68" r="4"></circle><circle cx="80" cy="68" r="4"></circle><circle cx="31" cy="82" r="4"></circle><circle cx="45" cy="82" r="4"></circle><circle cx="59" cy="82" r="4"></circle><circle cx="73" cy="82" r="4"></circle></g></svg><span class="plan-zoom"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="M15.5 15.5L21 21M10.5 8v5M8 10.5h5"></path></svg></span></button>
+</div>
+</div>
+<div class="help">
+<a class="card" target="_blank" rel="noreferrer" href="https://support.todaytix.com/"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 1-4.6 16.7l-3.9.8.9-3.8A9 9 0 0 1 12 3z"></path><path d="M9.8 9.7a2.3 2.3 0 1 1 3.4 2c-.7.4-1.2.9-1.2 1.7"></path><path d="M12 16.4h.01"></path></svg><span>Help</span></a>
+<div class="card"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h12a2 2 0 0 1 2 2v13l-2.7-1.6-2.6 1.6-2.7-1.6-2.7 1.6-2.6-1.6L4 19V6a2 2 0 0 1 2-2z"></path><path d="M9 10h.01M15 10h.01"></path></svg><span>Order details</span></div>
+</div>
+${o.confirmation ? `<div class="code">${esc(o.confirmation)}</div>` : ''}
+<div class="foot">Shown on this PC only.</div>
+</div></div></body></html>`;
+}
+
+function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir }) {
+  const changed = () => { store.save(); engine.forget(); engine.kick(); };
+  const liveHolds = () => Object.values(store.state.holds || {}).filter((h) => h && h.expiresAt > Date.now()).sort((a, b) => a.expiresAt - b.expiresAt);
+  const orderById = async (id) => (await client.orders()).orders.find((o) => o.id === id);
+  /** The order behind a ticket request, and how many tickets (barcodes) it has. */
+  const ticketFor = async (b) => {
+    const id = String(b.id || '');
+    if (!/^\d+$/.test(id)) throw new Error('bad ticket');
+    const order = await orderById(id);
+    if (!order) throw new Error('That ticket is no longer on these accounts');
+    return { id, order, n: order.barcodes?.length || 1 };
+  };
+
+  const routes = {
+    'GET /api/state': () => ({
+      loggedIn: client.loggedIn(), accounts: client.accounts(),
+      plan: store.plan, settings: store.settings, fields: FIELDS, groups: GROUPS, holds: liveHolds(), done: store.state.done, fails: store.state.fails,
+      ...engine.state(), profile: checkout.profile(), log: store.logs().slice(0, 80), now: Date.now(), stars: store.stars.ids, proxies: store.proxies,
+    }),
+    'GET /api/shows': async (_b, q) => ({ shows: await client.shows(q.get('city') || store.settings.city) }),
+    'POST /api/star': (b) => {
+      const id = String(b.showId || '');
+      if (!/^\d+$/.test(id)) throw new Error('bad show');
+      store.stars.ids = store.stars.ids.filter((x) => x !== id || b.on === true);
+      if (b.on === true && !store.stars.ids.includes(id)) store.stars.ids.push(id);
+      store.save();
+      return {};
+    },
+    'GET /api/detail': () => ({ lines: store.details().slice(0, 400), file: store.detailFile }),
+    'GET /api/windows': async (_b, q) => ({ windows: await client.windows(q.get('showId')) }),
+    'GET /api/orders': async () => client.orders(),
+    // One e-mail or a list of them. Each one is asked on its own, so one bad address does not stop the rest.
+    'POST /api/login/request': async (b) => {
+      const list = (Array.isArray(b.emails) ? b.emails : [b.email]).map((x) => String(x || '').trim()).filter(Boolean);
+      if (!list.length) throw new Error('Enter at least one e-mail');
+      const results = [];
+      for (const email of list) {
+        try { await client.loginRequest(email); results.push({ email: email.toLowerCase(), ok: true }); }
+        catch (e) { results.push({ email: email.toLowerCase(), ok: false, error: e.message }); }
+      }
+      return { results };
+    },
+    'POST /api/login/verify': async (b) => { await client.loginVerify(b.email, b.code); store.log('info', 'logged in'); changed(); return {}; },
+    'POST /api/accounts/toggle': (b) => { client.toggle(String(b.id), b.active !== false); changed(); return {}; },
+    'POST /api/accounts/remove': (b) => {
+      const id = String(b.id);
+      if (store.state.holds?.[id] && store.state.holds[id].expiresAt > Date.now()) throw new Error('Finish the hold on that account before removing it');
+      client.remove(id); changed(); return {};
+    },
+    'POST /api/logout': () => { client.logoutAll(); store.plan.armed = false; store.state.holds = {}; changed(); return {}; },
+    'POST /api/plan/armed': (b) => { store.plan.armed = b.armed === true; changed(); return {}; },
+    'POST /api/plan/cell': (b) => {
+      const id = String(b.showId || '');
+      const time = String(b.time || '');
+      if (!/^\d+$/.test(id) || !/^(any|\d{1,2}:\d{2}(:\d{2})?)$/.test(time)) throw new Error('bad plan cell');
+      const show = (store.plan.shows[id] ||= { name: '', cells: {} });
+      if (b.name) show.name = String(b.name).slice(0, 100);
+      if (b.value === null || b.value === '') delete show.cells[time];
+      else show.cells[time] = cleanCell(b.value);
+      if (!Object.keys(show.cells).length) delete store.plan.shows[id];
+      changed();
+      return {};
+    },
+    'POST /api/plan/remove': (b) => { delete store.plan.shows[String(b.showId)]; changed(); return {}; },
+    'POST /api/plan/carts': (b) => {
+      const show = store.plan.shows[String(b.showId)];
+      if (!show) throw new Error('That show is not in the plan');
+      const carts = cleanCarts(b.carts);
+      if (carts) show.carts = carts; else delete show.carts;
+      changed();
+      return {};
+    },
+    'POST /api/plan/cart-time': (b) => {
+      const show = store.plan.shows[String(b.showId)];
+      if (!show) throw new Error('That show is not in the plan');
+      const time = String(b.time || '');
+      if (!/^\d{1,2}:\d{2}(:\d{2})?$/.test(time)) throw new Error('bad time');
+      const carts = cleanCarts(b.carts);
+      show.cartTimes ||= {};
+      if (carts) show.cartTimes[time] = carts; else delete show.cartTimes[time];
+      if (!Object.keys(show.cartTimes).length) delete show.cartTimes;
+      changed();
+      return {};
+    },
+    'POST /api/plan/reset': () => { store.state.done = {}; store.state.fails = {}; store.state.carts = {}; changed(); return {}; },
+    'POST /api/proxies': (b) => { store.proxies = cleanList(Array.isArray(b.list) ? b.list : String(b.list || '').split(/\r?\n/)); changed(); return { proxies: store.proxies }; },
+    'POST /api/settings': (b) => { store.settings = clean({ ...store.settings, ...b }); changed(); return store.settings; },
+    'POST /api/hold/now': async (b) => {
+      const win = (await client.windows(b.showId)).find((w) => w.showtimeId === String(b.showtimeId));
+      if (!win) throw new Error('That performance is no longer listed');
+      const want = cleanCell(b.want);
+      if (!want) throw new Error('Choose how many tickets');
+      const hold = await engine.holdNow({ showId: String(b.showId), name: String(b.name || ''), window: win, want });
+      engine.kick();
+      return { hold };
+    },
+    'POST /api/hold/finish': async (b) => { await engine.finishHold(String(b.accountId || '')); engine.kick(); return {}; },
+    'POST /api/hold/open': async (b) => {
+      const hold = store.state.holds?.[String(b.accountId || '')] || liveHolds()[0];
+      if (!hold) throw new Error('There is no hold');
+      await checkout.open(hold);
+      return {};
+    },
+    'POST /api/browser/google': async () => { await checkout.visit('https://accounts.google.com'); return {}; },
+    'POST /api/quit': () => { setTimeout(quit, 200); return {}; },
+    'POST /api/ticket/share': async (b) => {
+      const { id, order, n } = await ticketFor(b);
+      const pages = [];
+      for (let t = 0; t < n; t++) pages.push({ key: `${id}-${t}`, html: ticketPage(order, t) });
+      const urls = await publisher.publish(pages);
+      for (const url of urls) openUrl(url);
+      return { opened: urls.length };
+    },
+    'POST /api/ticket/pdf': async (b) => {
+      const { id, n } = await ticketFor(b);
+      const port = server.address().port;
+      for (let t = 0; t < n; t++) openUrl(`http://127.0.0.1:${port}/pdf/${id}/${t}`);
+      return { opened: n };
+    },
+  };
+
+  const server = http.createServer(async (req, res) => {
+    const send = (status, body, type = 'application/json') => {
+      res.writeHead(status, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      res.end(type === 'application/json' ? JSON.stringify(body) : body);
+    };
+    // Only this app's own page may talk to it: not another website, not another device.
+    const port = server.address().port;
+    const own = [`127.0.0.1:${port}`, `localhost:${port}`];
+    if (!own.includes(req.headers.host)) return send(403, { error: 'forbidden' });
+    if (req.headers.origin && !own.some((h) => req.headers.origin === 'http://' + h)) return send(403, { error: 'forbidden' });
+    const url = new URL(req.url, 'http://' + req.headers.host);
+    if (req.method === 'GET' && url.pathname === '/') return send(200, ui, 'text/html');
+    const pdfAt = req.method === 'GET' && /^\/pdf\/(\d+)\/(\d+)$/.exec(url.pathname);
+    if (pdfAt) {
+      const [, id, tAsked] = pdfAt;
+      const order = await orderById(id);
+      if (!order) return send(404, 'No such ticket', 'text/plain');
+      const n = order.barcodes?.length || 0;
+      const t = n ? Math.min(parseInt(tAsked, 10), n - 1) : 0;
+      try {
+        const pdf = await renderPdf(`http://127.0.0.1:${port}/ticket/${id}/${t}`, { profileDir: pdfProfileDir });
+        res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="ticket-${id}-${t + 1}.pdf"`, 'Cache-Control': 'no-store' });
+        return res.end(pdf);
+      } catch (e) { return send(500, e.message, 'text/plain'); }
+    }
+    if (req.method === 'GET' && /^\/ticket(?:\/|$)/.test(url.pathname)) {
+      const seg = url.pathname.split('/').filter(Boolean);          // ['ticket', id, t?]
+      const id = seg[1] || url.searchParams.get('id') || '';
+      const order = /^\d+$/.test(id) ? await orderById(id) : null;
+      if (!order) return send(404, 'No such ticket', 'text/plain');
+      const n = order.barcodes?.length || 0;
+      let t = parseInt(seg[2] || url.searchParams.get('t') || '0', 10);
+      if (!Number.isFinite(t) || t < 0) t = 0;
+      if (n && t >= n) t = n - 1;
+      return send(200, ticketPage(order, t), 'text/html');
+    }
+    const route = routes[`${req.method} ${url.pathname}`];
+    if (!route) return send(404, { error: 'not found' });
+    let body = {};
+    if (req.method === 'POST') {
+      if (!String(req.headers['content-type'] || '').startsWith('application/json')) {
+        if (Number(req.headers['content-length'] || 0) > 0 || req.headers['content-type']) return send(415, { error: 'send JSON' });
+      }
+      let text = '';
+      for await (const chunk of req) { text += chunk; if (text.length > 1e5) return send(413, { error: 'too large' }); }
+      try { body = text ? JSON.parse(text) : {}; } catch { return send(400, { error: 'bad JSON' }); }
+    }
+    try { send(200, await route(body, url.searchParams)); }
+    catch (e) { send(400, { error: e.message }); }
+  });
+  return server;
+}
+/**
+ * Publishes the link for every upcoming ticket that does not have one yet (a new show on any account).
+ * Past tickets and tickets already published are left alone. Returns how many pages were published.
+ */
+async function publishNewTickets({ client, publisher, now = Date.now }) {
+  const { orders } = await client.orders();
+  const pages = [];
+  for (const o of orders) {
+    if (!(o.at >= now())) continue;                        // past show
+    const n = o.barcodes?.length || 0;                     // no codes yet: try again next time
+    for (let t = 0; t < n; t++) {
+      const key = `${o.id}-${t}`;
+      if (!publisher.has(key)) pages.push({ key, html: ticketPage(o, t) });
+    }
+  }
+  if (pages.length) await publisher.publish(pages);
+  return pages.length;
+}
+
+module.exports = { createApp, publishNewTickets };

@@ -1,0 +1,97 @@
+'use strict';
+// Many accounts, one bot. Every request is sent by ONE account; the pool picks a
+// random ACTIVE account each time. Deactivating keeps the login but excludes the
+// account from requests.
+const crypto = require('node:crypto');
+const { createClient } = require('./tt');
+const { HoldError } = require('./engine');
+
+function createPool({ store, settings, fetch, trace }) {
+  const clients = new Map();   // account id -> its client (each client refreshes its own token)
+  const pending = new Map();   // e-mail -> account being logged in, not yet in the list (several can wait at once)
+
+  const byId = (id) => store.accounts.find((a) => a.id === id);
+  const clientFor = (id) => {
+    let c = clients.get(id);
+    if (!c) { c = createClient({ store, settings, fetch, trace, account: () => byId(id) }); clients.set(id, c); }
+    return c;
+  };
+  const active = () => store.accounts.filter((a) => a.active && a.accessToken && a.customerId);
+  const pick = () => { const list = active(); return list.length ? list[Math.floor(Math.random() * list.length)] : null; };
+  const need = () => { const a = pick(); if (!a) throw new HoldError('terminal', 'Activate at least one account'); return a; };
+
+  return {
+    loggedIn: () => active().length > 0,
+    hasAccounts: () => store.accounts.length > 0,
+    accounts: () => store.accounts.map((a) => ({ id: a.id, email: a.email, name: a.name, active: a.active })),
+    /** The accounts the engine may hold a cart on: active and signed in, without exposing tokens. */
+    activeAccounts: () => active().map((a) => ({ id: a.id, email: a.email, name: a.name })),
+
+    async loginRequest(email) {
+      const e = String(email || '').trim().toLowerCase();
+      if (!e.includes('@')) throw new Error('Enter your e-mail');
+      if (store.accounts.some((a) => a.email === e && a.customerId)) throw new Error('That account is already added');
+      const p = { id: crypto.randomUUID(), email: e, active: true };
+      pending.set(e, p);
+      try { await createClient({ store, settings, fetch, trace, account: () => p }).loginRequest(e); }
+      catch (err) { pending.delete(e); throw err; }
+    },
+    async loginVerify(email, code) {
+      const e = String(email || '').trim().toLowerCase();
+      const p = pending.get(e);
+      if (!p) throw new Error('Ask for the code for that e-mail first');
+      await createClient({ store, settings, fetch, trace, account: () => p }).loginVerify(e, code);
+      store.accounts.push(p);
+      clients.delete(p.id);
+      pending.delete(e);
+      store.save();
+    },
+    async toggle(id, active) {
+      const a = byId(id);
+      if (!a) throw new Error('Unknown account');
+      a.active = active !== false;
+      store.save();
+    },
+    async remove(id) {
+      const i = store.accounts.findIndex((a) => a.id === id);
+      if (i < 0) throw new Error('Unknown account');
+      store.accounts.splice(i, 1);
+      clients.delete(id);
+      store.save();
+    },
+    async logoutAll() {
+      store.accounts = [];
+      clients.clear();
+      pending.clear();
+      store.save();
+    },
+
+    async shows(location) { return clientFor(need().id).shows(location); },
+    async windows(showId) { return clientFor(need().id).windows(showId); },
+    /** Every logged-in account's tickets, one list. A failing account is reported, not hidden. */
+    async orders() {
+      const orders = [], errors = [];
+      for (const a of store.accounts.filter((x) => x.accessToken && x.customerId)) {
+        try { orders.push(...(await clientFor(a.id).orders()).map((o) => ({ ...o, email: a.email, name: a.name }))); }
+        catch (e) { errors.push(`${a.email || 'account'}: ${e.message}`); }
+      }
+      return { orders: orders.sort((x, y) => x.at - y.at), errors };
+    },
+    async hold(showtimeId, count, id) {
+      const a = id ? byId(id) : need();
+      if (!a || !a.active || !a.customerId) throw new HoldError('terminal', 'Activate at least one account');
+      const r = await clientFor(a.id).hold(showtimeId, count);
+      return { ...r, accountId: a.id, email: a.email };
+    },
+    async unlock(showId, id) {
+      const a = id ? byId(id) : need();
+      await clientFor(a.id).unlock(showId);
+    },
+    async authCookie(id) {
+      const a = id ? byId(id) : need();
+      if (!a) throw new Error('That account is gone');
+      return clientFor(a.id).authCookie();
+    },
+  };
+}
+module.exports = { createPool };

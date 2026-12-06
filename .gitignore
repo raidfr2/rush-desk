@@ -1,0 +1,14 @@
+# Dependencies and build output (rebuild with: npm install && npm run build)
+node_modules/
+build/
+*.exe
+*.blob
+
+# Local runtime data: accounts, logins, proxy list, logs, browser profiles. Never commit.
+data/
+
+# Editor and OS noise
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

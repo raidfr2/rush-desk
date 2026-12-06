@@ -1,0 +1,1 @@
+{"name":"rush-desk","version":"1.0.0","private":true,"scripts":{"test":"node --test \"test/*.test.js\"","start":"node src/main.js","build":"node build.js"},"devDependencies":{"postject":"^1.0.0-alpha.6"}}
