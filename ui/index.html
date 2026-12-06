@@ -194,7 +194,7 @@ async function refreshOnce() {
   if (tab === 'detail') { nextLine(); if (!paused) await detailLines(); }
 }
 function header() {
-  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['accounts', 'Accounts']];
+  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['lottery', 'Lottery'], ['accounts', 'Accounts']];
   render($('#nav'), tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join(''));
   render($('#headline'), esc(S.headline));
   const up = S.update && S.update.ready ? `<span class="mut">Version ${esc(S.update.latest)} is installed.</span> <button data-a="restart" class="pri">Restart to use it</button> ` : '';
@@ -209,7 +209,7 @@ function holdCard() {
 function tickCounts() { document.querySelectorAll('#hold .count').forEach((el) => { el.textContent = left(Number(el.dataset.expires) - Date.now() - skew); }); }
 
 function go(next) { tab = next; draw(); header(); }
-function draw() { drawn++; lastHtml.delete($('#main')); ({ plan: planView, shows: showsView, tickets: ticketsView, settings: settingsView, log: logView, detail: detailView, accounts: accountsView, proxies: proxiesView })[tab](); }
+function draw() { drawn++; lastHtml.delete($('#main')); ({ plan: planView, shows: showsView, tickets: ticketsView, settings: settingsView, log: logView, detail: detailView, accounts: accountsView, proxies: proxiesView, lottery: lotteryView })[tab](); }
 
 async function windowsOf(id) {
   if (!winCache[id] || Date.now() - winCache[id].at > 60e3) winCache[id] = { at: Date.now(), list: (await api('windows?showId=' + encodeURIComponent(id))).windows };
@@ -244,6 +244,27 @@ async function showsView() {
     if (mine !== drawn) return;
   }
   showList();
+}
+let lotteryCache = {};
+async function lotteryView() {
+  const mine = drawn, city = S.settings.city;
+  $('#main').innerHTML = `<div class="row"><h2>Lottery shows</h2><div class="row"><select id="city" aria-label="City">${cities().map((c) => `<option value="${c.value}" ${c.value === city ? 'selected' : ''}>${c.name}</option>`).join('')}</select><input id="q" type="search" placeholder="Search" value="${esc(query)}"><button data-a="lotteryreload">Refresh</button></div></div><p class="mut">Shows running a TodayTix lottery in ${esc(thisCity().name)}. This list is only for looking: enter the lottery in the TodayTix app.</p><div id="list"></div>`;
+  if (!lotteryCache[city]) {
+    $('#list').innerHTML = `<div class="card mut">Loading ${thisCity().name}…</div>`;
+    try { lotteryCache[city] = (await api('lottery?city=' + city)).shows; }
+    catch (e) { if (mine === drawn) $('#list').innerHTML = `<div class="card bad">${esc(e.message)}</div>`; return; }
+    if (mine !== drawn) return;
+  }
+  lotteryList();
+}
+function lotteryList() {
+  const list = lotteryCache[S.settings.city];
+  if (!list || !$('#list')) return;
+  const q = query.toLowerCase();
+  render($('#list'), list.filter((s) => (s.name + s.venue).toLowerCase().includes(q)).map((s) => {
+    const about = [esc(s.venue), s.price != null ? thisCity().currency + esc(s.price) : '', s.available ? '<span class="ok">open now</span>' : ''].filter(Boolean).join(' · ');
+    return `<div class="card show"><div class="head"><span class="title"><span><b>${esc(s.name)}</b><span class="mut">${about}</span>${s.note ? `<span class="mut">${esc(s.note)}</span>` : ''}</span></span></div></div>`;
+  }).join('') || '<div class="card mut">No lottery shows found.</div>');
 }
 function showList() {
   const list = showCache[S.settings.city];
@@ -424,6 +445,7 @@ document.addEventListener('click', (e) => {
   if (a === 'finish') return act(() => api('hold/finish', { accountId: id }));
   if (a === 'reset') return act(async () => { await api('plan/reset', {}); toast('Progress reset'); });
   if (a === 'remove') return act(async () => { await api('plan/remove', { showId: id }); S = await api('state'); draw(); });
+  if (a === 'lotteryreload') { lotteryCache = {}; return draw(); }
   if (a === 'reload') { showCache = {}; for (const k in winCache) delete winCache[k]; return draw(); }
   if (a === 'toggle') { openShows.has(id) ? openShows.delete(id) : openShows.add(id); return showList(); }
   if (a === 'star') return act(async () => { await api('star', { showId: id, on: !S.stars.includes(id) }); S = await api('state'); showList(); });
@@ -460,7 +482,7 @@ document.addEventListener('change', (e) => {
   if (c) act(async () => { await api('plan/cell', { showId: c.dataset.cell, time: c.dataset.time, name: c.dataset.name, value: c.value === '' ? null : c.value }); toast('Saved'); });
 });
 document.addEventListener('input', (e) => {
-  if (e.target.id === 'q') { query = e.target.value; showList(); }
+  if (e.target.id === 'q') { query = e.target.value; tab === 'lottery' ? lotteryList() : showList(); }
   else if (e.target.closest('#form')) markDirty(true);
 });
 document.addEventListener('submit', (e) => {

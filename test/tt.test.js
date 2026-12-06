@@ -97,6 +97,18 @@ test('the show list asks TodayTix only for rush and lottery shows of the chosen 
   assert.deepEqual(list.map((s) => s.name), ['Abba', 'Zed']);
 });
 
+test('lottery lists the shows that run a lottery, with price and availability', async () => {
+  const { client } = setup({ 'GET /api/v2/shows': { json: { data: [
+    { id: 1, displayName: 'Rush only', isRushActive: true, isLotteryActive: false },
+    { id: 2, displayName: 'Zed', isLotteryActive: true, areLotteryTicketsAvailable: true, lowPriceForLotteryTickets: { value: 25 }, venue: { name: 'Palace' }, lotteryBannerText: 'Enter now' },
+    { id: 3, displayName: 'Abba', isLotteryActive: true, areLotteryTicketsAvailable: false },
+  ] } } });
+  const list = await client.lottery('1');
+  assert.deepEqual(list.map((s) => s.name), ['Abba', 'Zed']);
+  assert.deepEqual({ ...list[1] }, { id: '2', name: 'Zed', venue: 'Palace', image: '', price: 25, available: true, note: 'Enter now' });
+  assert.equal(list[0].available, false);
+});
+
 test('orders are mapped from TodayTix My Orders into plain rows', async () => {
   const { client, seen } = setup({ 'GET /api/v2/orders': { json: { data: [{
     id: 24522555, status: 'CHARGED', confirmationNumber: 'T1', numSeats: 2, purchaseDatetime: '2026-12-04T09:08:13-05:00',

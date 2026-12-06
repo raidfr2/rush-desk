@@ -67,6 +67,7 @@ function createPool({ store, settings, fetch, trace }) {
     },
 
     async shows(location) { return clientFor(need().id).shows(location); },
+    async lottery(location) { return clientFor(need().id).lottery(location); },
     async windows(showId) { return clientFor(need().id).windows(showId); },
     /** Every logged-in account's tickets, one list. A failing account is reported, not hidden. */
     async orders() {

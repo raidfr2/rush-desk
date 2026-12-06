@@ -182,6 +182,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
     }),
     'GET /api/shows': async (_b, q) => ({ shows: await client.shows(q.get('city') || store.settings.city) }),
+    'GET /api/lottery': async (_b, q) => ({ shows: await client.lottery(q.get('city') || store.settings.city) }),
     'POST /api/star': (b) => {
       const id = String(b.showId || '');
       if (!/^\d+$/.test(id)) throw new Error('bad show');

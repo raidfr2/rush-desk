@@ -102,6 +102,12 @@ function createClient({ store, account = () => store.account, fetch = globalThis
   const ok = (r) => { if (r.status >= 300) throw classify(r); return r; };
   const needLogin = () => { if (!loggedIn()) throw new HoldError('terminal', 'Log in first'); };
 
+  // areAccessProgramsActive keeps TodayTix from sending its whole catalogue (megabytes, 10-20 s) when only rush/lottery shows matter.
+  async function accessShows(location) {
+    const r = ok(await call('GET', '/api/v2/shows', { query: { fieldset: 'SHOW_SUMMARY', location, timezone: TIMEZONES[location] || TIMEZONES[1], limit: 200, context: 'TRANSACTIONAL', areAccessProgramsActive: 1 } }));
+    return r.json?.data || [];
+  }
+
   return {
     loggedIn,
     async loginRequest(email) {
@@ -128,11 +134,16 @@ function createClient({ store, account = () => store.account, fetch = globalThis
     logout() { const a = account(); for (const k of Object.keys(a)) delete a[k]; store.save(); },
 
     async shows(location = 1) {
-      // areAccessProgramsActive keeps TodayTix from sending its whole catalogue (megabytes, 10-20 s) when only rush shows matter.
-      const r = ok(await call('GET', '/api/v2/shows', { query: { fieldset: 'SHOW_SUMMARY', location, timezone: TIMEZONES[location] || TIMEZONES[1], limit: 200, context: 'TRANSACTIONAL', areAccessProgramsActive: 1 } }));
-      return (r.json?.data || []).filter((s) => s.isRushActive).map((s) => ({
+      return (await accessShows(location)).filter((s) => s.isRushActive).map((s) => ({
         id: String(s.id), name: s.displayName || s.name, venue: s.venue?.name || '', image: s.posterImageSquareUrl || s.posterImageUrl || '',
         price: s.lowPriceForRushTickets?.value ?? null, available: !!s.areRushTicketsAvailable,
+      })).sort((a, b) => a.name.localeCompare(b.name));
+    },
+    /** Shows that run a lottery. Listing only: entering is done in the TodayTix app. */
+    async lottery(location = 1) {
+      return (await accessShows(location)).filter((s) => s.isLotteryActive).map((s) => ({
+        id: String(s.id), name: s.displayName || s.name, venue: s.venue?.name || '', image: s.posterImageSquareUrl || s.posterImageUrl || '',
+        price: s.lowPriceForLotteryTickets?.value ?? null, available: !!s.areLotteryTicketsAvailable, note: s.lotteryBannerText || '',
       })).sort((a, b) => a.name.localeCompare(b.name));
     },
     async windows(showId) {
