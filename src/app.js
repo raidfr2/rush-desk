@@ -161,7 +161,7 @@ ${o.confirmation ? `<div class="code">${esc(o.confirmation)}</div>` : ''}
 </div></div></body></html>`;
 }
 
-function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir, pdfSaveDir = null, render = renderPdf }) {
+function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir, pdfSaveDir = null, render = renderPdf, sync = null, updater = null, restart = () => {} }) {
   const changed = () => { store.save(); engine.forget(); engine.kick(); };
   const liveHolds = () => Object.values(store.state.holds || {}).filter((h) => h && h.expiresAt > Date.now()).sort((a, b) => a.expiresAt - b.expiresAt);
   const orderById = async (id) => (await client.orders()).orders.find((o) => o.id === id);
@@ -179,6 +179,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       loggedIn: client.loggedIn(), accounts: client.accounts(),
       plan: store.plan, settings: store.settings, fields: FIELDS, groups: GROUPS, holds: liveHolds(), done: store.state.done, fails: store.state.fails,
       ...engine.state(), profile: checkout.profile(), log: store.logs().slice(0, 80), now: Date.now(), stars: store.stars.ids, proxies: store.proxies,
+      sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
     }),
     'GET /api/shows': async (_b, q) => ({ shows: await client.shows(q.get('city') || store.settings.city) }),
     'POST /api/star': (b) => {
@@ -265,6 +266,10 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       return {};
     },
     'POST /api/browser/google': async () => { await checkout.visit('https://accounts.google.com'); return {}; },
+    'POST /api/sync/key': async (b) => { if (!sync) throw new Error('Cloud sync is off'); await sync.useKey(b.key); changed(); return sync.status(); },
+    'POST /api/sync/now': async () => { if (!sync) throw new Error('Cloud sync is off'); if (await sync.pull()) changed(); return sync.status(); },
+    'POST /api/update/check': async () => { if (!updater) throw new Error('Updates are off'); return updater.check(); },
+    'POST /api/update/restart': () => { if (!updater?.status().ready) throw new Error('No update is waiting'); setTimeout(restart, 200); return {}; },
     'POST /api/quit': () => { setTimeout(quit, 200); return {}; },
     'POST /api/ticket/share': async (b) => {
       const { id, order, n } = await ticketFor(b);

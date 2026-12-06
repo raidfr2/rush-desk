@@ -197,7 +197,8 @@ function header() {
   const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['accounts', 'Accounts']];
   render($('#nav'), tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join(''));
   render($('#headline'), esc(S.headline));
-  render($('#stbtns'), `<button data-a="arm" class="${S.plan.armed ? 'pri' : ''}">${S.plan.armed ? 'Plan is on' : 'Plan is off'}</button><button data-a="quit" class="ghost">Close bot</button>`);
+  const up = S.update && S.update.ready ? `<span class="mut">Version ${esc(S.update.latest)} is installed.</span> <button data-a="restart" class="pri">Restart to use it</button> ` : '';
+  render($('#stbtns'), up + `<button data-a="arm" class="${S.plan.armed ? 'pri' : ''}">${S.plan.armed ? 'Plan is on' : 'Plan is off'}</button><button data-a="quit" class="ghost">Close bot</button>`);
 }
 function holdCard() {
   const holds = S.holds || [];
@@ -387,8 +388,20 @@ function accountsView() {
     ${loginStep === 1
       ? `<form id="login" class="card"><p class="mut">One e-mail per line (commas work too). Each one gets its own code.</p><textarea name="emails" rows="4" placeholder="you@mail.com&#10;other@mail.com" required></textarea><div class="row" style="justify-content:flex-end;margin-top:8px"><button class="pri">Ask for code</button></div></form>`
       : `<form id="login" class="card"><p class="mut">Type the code each e-mail was sent. Leave a row empty to skip it.</p>${loginRows.map((r, i) => `<div class="row login-row"><span>${esc(r.email)}</span>${r.error ? `<span class="bad">${esc(r.error)}</span>` : `<span><input name="code-${i}" placeholder="Code" autocomplete="one-time-code" value="${esc(r.code || '')}">${r.note ? ` <span class="bad">${esc(r.note)}</span>` : ''}</span>`}</div>`).join('')}<div class="row" style="justify-content:flex-end;margin-top:8px"><button type="button" data-a="again">Back</button><button class="pri">Log in</button></div></form>`}
+    ${syncCard()}
     <h3>App</h3><div class="row"><button data-a="quit">Quit Rush Desk</button><button class="ghost" data-a="logout">Remove all accounts</button></div>
     <p class="mut">Closing this window leaves the bot running. Quit stops it.</p>`;
+}
+
+function syncCard() {
+  const s = S.sync, u = S.update;
+  if (!s) return '';
+  const when = s.at ? new Date(s.at).toLocaleString() : 'not yet';
+  return `<h3>Other PCs</h3><div class="card"><p class="mut">Accounts are saved to the cloud and follow you to every PC that uses the same sync key. Last synced: ${esc(when)}${s.error ? ' · <span class="bad">' + esc(s.error) + '</span>' : ''}</p>
+    <div class="row"><input id="synckey" readonly value="${esc(s.key)}" style="flex:1"><button data-a="copykey">Copy key</button><button class="ghost" data-a="syncnow">Sync now</button></div>
+    <p class="mut">On the other PC, paste this key here instead of its own:</p>
+    <div class="row"><input id="otherkey" placeholder="Sync key from the other PC" style="flex:1"><button data-a="usekey">Use this key</button></div></div>
+    <h3>Updates</h3><div class="card row"><div class="mut">Version ${esc(u ? u.version : '?')}${u && u.ready ? ' · ' + esc(u.latest) + ' installed, restart to use it' : u && u.latest ? ' · latest ' + esc(u.latest) : ''}${u && u.error ? ' · <span class="bad">' + esc(u.error) + '</span>' : ''}<br>New versions are downloaded by themselves.</div><button data-a="checkupdate">Check now</button></div>`;
 }
 
 function proxiesView() {
@@ -426,6 +439,11 @@ document.addEventListener('click', (e) => {
   if (a === 'again') { loginStep = 1; loginRows = []; return draw(); }
   if (a === 'removeacc') return act(async () => { await api('accounts/remove', { id }); S = await api('state'); draw(); toast('Account removed'); });
   if (a === 'logout') { if (!confirm('Remove every account? Each one would have to be logged in again to be used.')) return; return act(async () => { await api('logout', {}); loginStep = 1; showCache = {}; S = await api('state'); draw(); }); }
+  if (a === 'copykey') return act(async () => { await navigator.clipboard.writeText($('#synckey').value); toast('Sync key copied'); });
+  if (a === 'syncnow') return act(async () => { const r = await api('sync/now', {}); S = await api('state'); draw(); toast(r.error ? r.error : 'Synced'); });
+  if (a === 'usekey') return act(async () => { await api('sync/key', { key: $('#otherkey').value }); S = await api('state'); draw(); toast('Accounts loaded from the cloud'); });
+  if (a === 'checkupdate') return act(async () => { const r = await api('update/check', {}); S = await api('state'); draw(); toast(r.error ? r.error : r.ready ? 'Update installed' : 'You have the latest version'); });
+  if (a === 'restart') return act(async () => { await api('update/restart', {}); document.body.innerHTML = '<main><h2>Restarting Rush Desk…</h2><p class="mut">The new version opens in a few seconds.</p></main>'; });
   if (a === 'quit') { if (!confirm('Close the bot? It stops completely: no checks run and held tickets are not finished for you.')) return; return act(async () => { await api('quit', {}); document.body.innerHTML = '<main><h2>Rush Desk has stopped</h2><p class="mut">You can close this window.</p></main>'; }); }
 });
 document.addEventListener('change', (e) => {

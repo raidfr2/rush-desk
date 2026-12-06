@@ -86,6 +86,7 @@ function openStore(dir) {
       write('settings', store.settings);
       write('state', store.state);
       write('proxies', { list: store.proxies });
+      if (store.onSave) store.onSave();
     },
     log(type, text) {
       entries.unshift({ at: Date.now(), type, text });

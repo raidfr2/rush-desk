@@ -11,6 +11,8 @@ const { createCheckout } = require('./checkout');
 const { createApp, publishNewTickets } = require('./app');
 const { createPublisher } = require('./publish');
 const { proxyFetch } = require('./proxy');
+const { createSync } = require('./sync');
+const { createUpdater } = require('./update');
 
 const packed = sea.isSea();
 const root = packed ? path.dirname(process.execPath) : path.join(__dirname, '..');
@@ -44,7 +46,19 @@ const publisher = createPublisher({ siteDir: process.env.RD_TICKET_SITE || 'E:\\
 const pdfProfileDir = path.join(dataDir, 'pdf-browser');
 // Every PDF made from a ticket is also saved here, in Documents, so it can be found without the browser.
 const pdfSaveDir = path.join(os.homedir(), 'Documents', 'Rush Desk PDFs');
-const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, pdfProfileDir, pdfSaveDir });
+// Accounts follow you between PCs through Firebase; new releases on GitHub replace the exe by themselves.
+const sync = createSync({ store });
+store.onSave = sync.touch;
+const readJson = (n) => { try { return JSON.parse(fs.readFileSync(path.join(dataDir, n), 'utf8')); } catch { return {}; } };
+const version = globalThis.__RD_VERSION || JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version || '0.0.0';
+const updater = createUpdater({ version, exePath: process.execPath, packed, token: readJson('update.json').githubToken || '' });
+const restart = () => {
+  // wait for this copy to release the port, then start the new one
+  const cmd = `ping -n 3 127.0.0.1 >nul & start "" "${process.execPath}"`;
+  spawn('cmd', ['/c', cmd], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true }).unref();
+  engine.stop(); setTimeout(() => process.exit(0), 200);
+};
+const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, pdfProfileDir, pdfSaveDir, sync, updater, restart });
 
 server.on('error', (e) => {
   if (e.code === 'EADDRINUSE') { openWindow(); setTimeout(() => process.exit(0), 500); return; }   // already running: just show it
@@ -58,4 +72,8 @@ server.listen(PORT, '127.0.0.1', () => {
   note('started on ' + URL_); engine.start(); openWindow();
   checkTickets();
   setInterval(checkTickets, 10 * 60e3).unref();
+  const pull = () => sync.pull().then((changed) => { if (changed) { note('accounts updated from the cloud'); engine.forget(); engine.kick(); } });
+  pull(); setInterval(pull, 5 * 60e3).unref();
+  const update = () => updater.check().then((s) => { if (s.error) note('update: ' + s.error); else if (s.ready) note('update ' + s.latest + ' installed, starts on next launch'); });
+  setTimeout(update, 5e3).unref(); setInterval(update, 30 * 60e3).unref();
 });

@@ -6,10 +6,11 @@ const { execFileSync } = require('node:child_process');
 
 const FUSE = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
 
-function bundle(srcDir, entry) {
+function bundle(srcDir, entry, version = '0.0.0') {
   const modules = fs.readdirSync(srcDir).filter((f) => f.endsWith('.js'))
     .map((f) => `${JSON.stringify('./' + f.slice(0, -3))}: function (module, exports, require) {\n${fs.readFileSync(path.join(srcDir, f), 'utf8')}\n}`);
   return `'use strict';
+globalThis.__RD_VERSION = ${JSON.stringify(version)};
 const __modules = {
 ${modules.join(',\n')}
 };
@@ -49,7 +50,7 @@ async function build() {
   const target = process.env.RD_OUT ? path.resolve(root, process.env.RD_OUT) : path.join(root, 'RushDesk.exe');
   fs.mkdirSync(work, { recursive: true });
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(path.join(work, 'bundle.js'), bundle(path.join(root, 'src'), 'main'));
+  fs.writeFileSync(path.join(work, 'bundle.js'), bundle(path.join(root, 'src'), 'main', require('./package.json').version));
   fs.writeFileSync(path.join(work, 'sea-config.json'), JSON.stringify({
     main: 'build/bundle.js', output: 'build/sea.blob', disableExperimentalSEAWarning: true, assets: { 'ui.html': 'ui/index.html' },
   }));

@@ -1,0 +1,15 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Everything is closed except one "vault" document per sync key. The key is a long random id
+    // that acts as the password: anyone who knows it can read/write that one document, nobody can list vaults.
+    match /vaults/{vault} {
+      allow get: if vault.size() >= 32;
+      allow create, update: if vault.size() >= 32
+        && request.resource.data.keys().hasOnly(['json', 'at'])
+        && request.resource.data.json is string
+        && request.resource.data.json.size() < 500000;
+      allow list, delete: if false;
+    }
+  }
+}
