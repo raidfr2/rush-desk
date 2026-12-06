@@ -211,7 +211,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       if (!list.length) throw new Error('Enter at least one e-mail');
       const results = [];
       for (const email of list) {
-        try { await client.loginRequest(email); results.push({ email: email.toLowerCase(), ok: true }); }
+        try { await client.loginRequest(email, { firstName: b.firstName, lastName: b.lastName }); results.push({ email: email.toLowerCase(), ok: true }); }
         catch (e) { results.push({ email: email.toLowerCase(), ok: false, error: e.message }); }
       }
       return { results };

@@ -27,13 +27,13 @@ function createPool({ store, settings, fetch, trace }) {
     /** The accounts the engine may hold a cart on: active and signed in, without exposing tokens. */
     activeAccounts: () => active().map((a) => ({ id: a.id, email: a.email, name: a.name })),
 
-    async loginRequest(email) {
+    async loginRequest(email, names) {
       const e = String(email || '').trim().toLowerCase();
       if (!e.includes('@')) throw new Error('Enter your e-mail');
       if (store.accounts.some((a) => a.email === e && a.customerId)) throw new Error('That account is already added');
       const p = { id: crypto.randomUUID(), email: e, active: true };
       pending.set(e, p);
-      try { await createClient({ store, settings, fetch, trace, account: () => p }).loginRequest(e); }
+      try { await createClient({ store, settings, fetch, trace, account: () => p }).loginRequest(e, names); }
       catch (err) { pending.delete(e); throw err; }
     },
     async loginVerify(email, code) {

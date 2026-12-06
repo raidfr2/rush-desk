@@ -426,7 +426,7 @@ function accountsView() {
   $('#main').innerHTML = `<h2>Accounts</h2><p class="mut">Every request is sent with one account, picked at random from the <b>active</b> ones. Turning an account off keeps it signed in but stops it being used.</p>
     ${rows || '<div class="card mut">No accounts yet. Add one below.</div>'}
     ${loginStep === 1
-      ? `<form id="login" class="card"><p class="mut">One e-mail per line (commas work too). Each one gets its own code.</p><textarea name="emails" rows="4" placeholder="you@mail.com&#10;other@mail.com" required></textarea><div class="row" style="justify-content:flex-end;margin-top:8px"><button class="pri">Ask for code</button></div></form>`
+      ? `<form id="login" class="card"><p class="mut">One e-mail per line (commas work too). Each one gets its own code.</p><textarea name="emails" rows="4" placeholder="you@mail.com&#10;other@mail.com" required></textarea><p class="mut" style="margin:10px 0 6px">An e-mail with no TodayTix account yet gets one created. Its name:</p><div class="row" style="justify-content:flex-start"><input name="first" placeholder="First name" value="${esc(localStorage.getItem('rd-first') || '')}"><input name="last" placeholder="Last name" value="${esc(localStorage.getItem('rd-last') || '')}"></div><div class="row" style="justify-content:flex-end;margin-top:8px"><button class="pri">Ask for code</button></div></form>`
       : `<form id="login" class="card"><p class="mut">Type the code each e-mail was sent. Leave a row empty to skip it.</p>${loginRows.map((r, i) => `<div class="row login-row"><span>${esc(r.email)}</span>${r.error ? `<span class="bad">${esc(r.error)}</span>` : `<span><input name="code-${i}" placeholder="Code" autocomplete="one-time-code" value="${esc(r.code || '')}">${r.note ? ` <span class="bad">${esc(r.note)}</span>` : ''}</span>`}</div>`).join('')}<div class="row" style="justify-content:flex-end;margin-top:8px"><button type="button" data-a="again">Back</button><button class="pri">Log in</button></div></form>`}
     ${syncCard()}
     <h3>App</h3><div class="row"><button data-a="quit">Quit Rush Desk</button><button class="ghost" data-a="logout">Remove all accounts</button></div>
@@ -528,7 +528,9 @@ document.addEventListener('submit', (e) => {
     if (loginStep === 1) {
       const emails = [...new Set(f.elements.emails.value.split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean))];
       if (!emails.length) throw new Error('Enter at least one e-mail');
-      const { results } = await api('login/request', { emails });
+      const firstName = f.elements.first.value.trim(), lastName = f.elements.last.value.trim();
+      localStorage.setItem('rd-first', firstName); localStorage.setItem('rd-last', lastName);
+      const { results } = await api('login/request', { emails, firstName, lastName });
       loginRows = results.map((r) => ({ email: r.email, error: r.ok ? '' : r.error }));
       loginStep = 2;
       const failed = results.filter((r) => !r.ok).length;

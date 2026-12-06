@@ -128,6 +128,52 @@ test('lottery windows keep only performances open for entries, and entering post
   assert.deepEqual({ ...body, email: undefined }, { showtimeIds: [1], numSeats: '2', email: undefined, phone: '555', countryCode: '1', pickupName: 'Sam' });
 });
 
+test('an e-mail with no account gets one created, then the code is requested', async () => {
+  const { client, seen } = setup({
+    'GET /id/v1/nonce': { json: { data: { signup_nonce: 'n1', delay_millis: 0 } } },
+    'POST /id/v1/email': { json: { data: { code: 'grant1' } } },
+    'POST /oauth/v1/token': { json: { access_token: 'identity-tok' } },
+    'POST /api/v2/customers': { json: { data: { customer: { id: 5 } } } },
+    'POST /api/v2/login': { status: 201, json: { data: {} } },
+  }, { });
+  await client.loginRequest('New@X.com', { firstName: 'Sam', lastName: 'Lee' });
+  assert.deepEqual(seen.map((s) => s.key), ['GET /id/v1/nonce', 'POST /id/v1/email', 'POST /oauth/v1/token', 'POST /api/v2/customers', 'POST /api/v2/login']);
+  assert.match(seen[1].body, /signup_nonce=n1/);
+  assert.match(seen[1].body, /email=new%40x.com/);
+  const create = JSON.parse(seen[3].body);
+  assert.equal(seen[3].headers.Authorization, 'Bearer identity-tok');
+  assert.deepEqual({ identity: create.identity, firstName: create.firstName, lastName: create.lastName, email: create.email, subscriptionSource: create.subscriptionSource }, { identity: 'grant1', firstName: 'Sam', lastName: 'Lee', email: 'new@x.com', subscriptionSource: 'SIGNUP' });
+});
+
+test('an e-mail that already has an account only gets the code', async () => {
+  const { client, seen } = setup({
+    'GET /id/v1/nonce': { json: { data: { signup_nonce: 'n1' } } },
+    'POST /id/v1/email': { json: { data: { customer_id: 9, code: 'x' } } },
+    'POST /api/v2/login': { status: 201, json: { data: {} } },
+  }, { });
+  await client.loginRequest('old@x.com');
+  assert.deepEqual(seen.map((s) => s.key), ['GET /id/v1/nonce', 'POST /id/v1/email', 'POST /api/v2/login']);
+});
+
+test('a new e-mail without a name creates nothing and says what is missing', async () => {
+  const { client, seen } = setup({
+    'GET /id/v1/nonce': { json: { data: { signup_nonce: 'n1' } } },
+    'POST /id/v1/email': { json: { data: { code: 'grant1' } } },
+  }, { });
+  await assert.rejects(client.loginRequest('new@x.com'), /first and last name/);
+  assert.equal(seen.some((s) => s.key === 'POST /api/v2/customers' || s.key === 'POST /api/v2/login'), false);
+});
+
+test('EmailAlreadyAssociated counts as an existing account', async () => {
+  const { client, seen } = setup({
+    'GET /id/v1/nonce': { json: { data: { signup_nonce: 'n1' } } },
+    'POST /id/v1/email': { status: 409, json: { error: 'EmailAlreadyAssociated' } },
+    'POST /api/v2/login': { status: 201, json: { data: {} } },
+  }, { });
+  await client.loginRequest('old@x.com');
+  assert.equal(seen.at(-1).key, 'POST /api/v2/login');
+});
+
 test('orders are mapped from TodayTix My Orders into plain rows', async () => {
   const { client, seen } = setup({ 'GET /api/v2/orders': { json: { data: [{
     id: 24522555, status: 'CHARGED', confirmationNumber: 'T1', numSeats: 2, purchaseDatetime: '2026-12-04T09:08:13-05:00',

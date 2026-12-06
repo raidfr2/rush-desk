@@ -90,13 +90,48 @@ function createClient({ store, account = () => store.account, fetch = globalThis
     if (a.refreshToken && (!a.expiresAt || a.expiresAt - Date.now() < 5 * 60e3)) await refresh().catch(() => false);
   }
 
-  async function call(method, route, { query, body, retry = true } = {}) {
+  async function call(method, route, { query, body, form, bearer, retry = true } = {}) {
     const h = headers();
+    if (bearer) h.Authorization = 'Bearer ' + bearer;
     if (body) h['Content-Type'] = 'application/json';
+    if (form) h['Content-Type'] = 'application/x-www-form-urlencoded';
     const url = API + route + (query ? '?' + new URLSearchParams(query) : '');
-    const r = await send(url, { method, headers: h, body: body && JSON.stringify(body) });
-    if (r.status === 401 && retry && account().refreshToken && await refresh()) return call(method, route, { query, body, retry: false });
+    const r = await send(url, { method, headers: h, body: form ? new URLSearchParams(form).toString() : body && JSON.stringify(body) });
+    if (r.status === 401 && retry && !bearer && account().refreshToken && await refresh()) return call(method, route, { query, body, form, retry: false });
     return r;
+  }
+
+  /**
+   * Is this e-mail already a TodayTix account? Asks TodayTix to register the address (the app's own first sign-up step).
+   * Resolves to { exists: true } or { exists: false, code } where code is the one-time grant used to create the customer.
+   */
+  async function registerEmail(email) {
+    const n = await call('GET', '/id/v1/nonce', { retry: false });
+    if (n.status >= 300) throw new Error(messageOf(n));
+    const nd = n.json?.data || n.json || {};
+    if (!nd.signup_nonce) throw new Error('TodayTix did not hand out a sign-up nonce');
+    if (nd.delay_millis) await new Promise((r) => setTimeout(r, Math.min(Number(nd.delay_millis), 15000)));   // the nonce is not usable before this
+    const r = await call('POST', '/id/v1/email', { form: { client_id: 'android', signup_nonce: nd.signup_nonce, email }, retry: false });
+    if (r.status >= 300) {
+      if (JSON.stringify(r.json || r.text || '').includes('EmailAlreadyAssociated')) return { exists: true };
+      throw new Error(messageOf(r));
+    }
+    const d = r.json?.data || r.json || {};
+    if (d.customer_id) return { exists: true };
+    if (!d.code) throw new Error('TodayTix did not return a sign-up code');
+    return { exists: false, code: d.code };
+  }
+
+  /** Creates the TodayTix customer for an address registerEmail found to be new. Signing in afterwards is by e-mailed code. */
+  async function createCustomer(email, code, firstName, lastName) {
+    const t = await call('POST', '/oauth/v1/token', { form: { client_id: 'android', grant_type: 'authorization_code', code, scope: 'identity' }, retry: false });
+    const identity = t.json?.access_token || t.json?.data?.access_token;
+    if (t.status >= 300 || !identity) throw new Error(t.status >= 300 ? messageOf(t) : 'TodayTix did not return an identity token');
+    const r = await call('POST', '/api/v2/customers', { bearer: identity, retry: false, body: {
+      identity: code, firstName, lastName, email, password: crypto.randomBytes(9).toString('hex') + 'Aa1!',
+      privacyLaw: 'NONE', subscriptionSource: 'SIGNUP', marketingEmailConsent: 'DENIED', shouldVerifyPhone: false,
+    } });
+    if (r.status >= 300) throw new Error('Could not create the account: ' + messageOf(r));
   }
 
   const ok = (r) => { if (r.status >= 300) throw classify(r); return r; };
@@ -110,11 +145,20 @@ function createClient({ store, account = () => store.account, fetch = globalThis
 
   return {
     loggedIn,
-    async loginRequest(email) {
+    /** Asks for the e-mailed code. An address with no account yet gets one created first (needs a first and last name). */
+    async loginRequest(email, { firstName = '', lastName = '' } = {}) {
       const e = String(email || '').trim().toLowerCase();
       if (!e.includes('@')) throw new Error('Enter your e-mail');
       const a = account();
       if (a.email !== e) { a.email = e; store.save(); }
+      let known = { exists: true };
+      try { known = await registerEmail(e); } catch (err) { trace('info', 'could not check whether the account exists: ' + err.message); }   // fall back to a plain login
+      if (!known.exists) {
+        const first = String(firstName).trim(), last = String(lastName).trim();
+        if (!first || !last) throw new Error('No account for this e-mail yet: type a first and last name to create it');
+        await createCustomer(e, known.code, first, last);
+        trace('info', 'created a new TodayTix account for ' + e);
+      }
       const r = await call('POST', '/api/v2/login', { body: { email: e }, retry: false });
       if (r.status >= 300) throw new Error(messageOf(r));
     },
