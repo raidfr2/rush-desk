@@ -15,6 +15,7 @@ const { createSync } = require('./sync');
 const { createUpdater } = require('./update');
 const { createInbox } = require('./aycd');
 const { createCounter } = require('./counter');
+const { createPageWatch } = require('./pages');
 
 const packed = sea.isSea();
 const root = packed ? path.dirname(process.execPath) : path.join(__dirname, '..');
@@ -61,7 +62,7 @@ const restart = () => {
   engine.stop(); setTimeout(() => process.exit(0), 200);
 };
 const counter = createCounter({ dir: dataDir, client, settings, trace });
-const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, pdfProfileDir, pdfSaveDir, sync, updater, restart, inbox: createInbox({ dir: dataDir }), counter });
+const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, pdfProfileDir, pdfSaveDir, sync, updater, restart, inbox: createInbox({ dir: dataDir }), counter, pages: createPageWatch({ quit: () => { note('window closed: quitting'); engine.stop(); process.exit(0); }, timer: !process.env.RD_KEEPALIVE }) });
 
 server.on('error', (e) => {
   if (e.code === 'EADDRINUSE') { openWindow(); setTimeout(() => process.exit(0), 500); return; }   // already running: just show it

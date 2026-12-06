@@ -162,7 +162,7 @@ ${o.confirmation ? `<div class="code">${esc(o.confirmation)}</div>` : ''}
 </div></div></body></html>`;
 }
 
-function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir, pdfSaveDir = null, render = renderPdf, sync = null, updater = null, restart = () => {}, inbox = null, counter = null }) {
+function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir, pdfSaveDir = null, render = renderPdf, sync = null, updater = null, restart = () => {}, inbox = null, counter = null, pages = null }) {
   const namesFor = (b) => (b.randomName === true ? randomName() : { firstName: b.firstName, lastName: b.lastName });
   const emailsOf = (b) => [...new Set((Array.isArray(b.emails) ? b.emails : [b.email]).map((x) => String(x || '').trim()).filter(Boolean))];
   const changed = () => { store.save(); engine.forget(); engine.kick(); };
@@ -309,6 +309,8 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     'POST /api/sync/now': async () => { if (!sync) throw new Error('Cloud sync is off'); if (await sync.pull()) changed(); return sync.status(); },
     'POST /api/update/check': async () => { if (!updater) throw new Error('Updates are off'); return updater.check(); },
     'POST /api/update/restart': () => { if (!updater?.status().ready) throw new Error('No update is waiting'); setTimeout(restart, 200); return {}; },
+    // The open window says it is alive, and says goodbye when it is closed (see pages.js).
+    'POST /api/page': (b) => { if (pages && /^[A-Za-z0-9_-]{1,40}$/.test(String(b.id))) (b.state === 'closing' ? pages.bye(b.id) : pages.beat(b.id)); return {}; },
     'POST /api/quit': () => { setTimeout(quit, 200); return {}; },
     'POST /api/ticket/share': async (b) => {
       const { id, order, n } = await ticketFor(b);

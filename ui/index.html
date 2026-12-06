@@ -469,7 +469,7 @@ function accountsView() {
     ${inboxCard()}
     ${syncCard()}
     <h3>App</h3><div class="row"><button data-a="quit">Quit Rush Desk</button><button class="ghost" data-a="logout">Remove all accounts</button></div>
-    <p class="mut">Closing this window leaves the bot running. Quit stops it.</p>`;
+    <p class="mut">Closing this window closes Rush Desk and stops the bot.</p>`;
 }
 
 function inboxCard() {
@@ -617,6 +617,12 @@ document.addEventListener('submit', (e) => {
 
 setInterval(refresh, 1000);
 setInterval(() => { if (tab === 'detail') nextLine(); }, 100);
+// Tell the app this window is open; when it is closed the app quits with it.
+const pageId = Math.random().toString(36).slice(2, 12);
+const pageMsg = (state) => fetch('/api/page', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: pageId, state }) }).catch(() => {});
+pageMsg('open'); setInterval(() => pageMsg('open'), 5000);
+addEventListener('pagehide', () => pageMsg('closing'));
+addEventListener('pageshow', () => pageMsg('open'));
 setInterval(tickCounts, 250);
 refresh().then(() => { if (!S.loggedIn) tab = 'accounts'; header(); draw(); });
 </script>

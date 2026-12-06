@@ -19,7 +19,7 @@ test('the store starts empty, keeps what is saved, and survives a damaged file',
   assert.deepEqual(openStore(dir).plan, { armed: false, shows: {} });
 });
 
-async function start() {
+async function start(extra = {}) {
   const store = openStore(tmp());
   store.accounts = [{ id: 'a1', email: 'me@x.com', name: 'Me', accessToken: 'SECRET', refreshToken: 'SECRET2', customerId: 'c', active: true }];
   const calls = [];
@@ -38,7 +38,7 @@ async function start() {
     holdNow: async (a) => { calls.push(['hold', a.window.showtimeId, a.want]); return { holdId: 1 }; } };
   const checkout = { open: async () => calls.push('open'), visit: async (u) => calls.push(['visit', u]), profile: () => 'P' };
   const inbox = { enabled: () => true, status: () => ({ enabled: true }), getCode: async (email) => { if (email.startsWith('bad')) throw new Error('No code mail arrived in time'); return '111222'; } };
-  const server = createApp({ store, client, engine, checkout, ui: '<h1>ui</h1>', quit: () => calls.push('quit'), inbox });
+  const server = createApp({ store, client, engine, checkout, ui: '<h1>ui</h1>', quit: () => calls.push('quit'), inbox, ...extra });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   server.unref();   // a failing test must not leave the run hanging on an open server
   const port = server.address().port;
@@ -238,5 +238,15 @@ test('automatic login asks for each code, reads it from the mailbox and logs in;
   assert.match(r.json.results.find((x) => !x.ok).error, /in time/);
   assert.deepEqual(s.calls.filter((c) => c[0] === 'loginVerify').map((c) => [c[1], c[2]]).sort(), [['a@x.com', '111222'], ['c@x.com', '111222']]);
   assert.equal((await s.req('GET', '/api/state')).json.inbox.enabled, true);
+  s.close();
+});
+
+test('page pings reach the page watch: open beats, closing says goodbye, bad ids are ignored', async () => {
+  const seen = [];
+  const s = await start({ pages: { beat: (id) => seen.push(['beat', id]), bye: (id) => seen.push(['bye', id]) } });
+  await s.req('POST', '/api/page', { id: 'abc123', state: 'open' });
+  await s.req('POST', '/api/page', { id: 'abc123', state: 'closing' });
+  await s.req('POST', '/api/page', { id: '../x y', state: 'open' });
+  assert.deepEqual(seen, [['beat', 'abc123'], ['bye', 'abc123']]);
   s.close();
 });
