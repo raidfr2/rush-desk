@@ -71,3 +71,19 @@ test('saving checks the key, keeps it on disk, and the page never sees it', asyn
   const bad = createInbox({ dir: tmp(), fetch: fake({ 'GET /api/v1/user/verify': res(401, {}) }).fetch });
   await assert.rejects(bad.save({ key: KEY }), /rejected the key/);
 });
+
+test('the code is found whatever shape AYCD returns the extracted element in', async () => {
+  for (const results of [{ code: ['709196'] }, { code: { value: '709196' } }, { code: [{ match: '709196' }] }, '709196', { body: 'Or, enter this security code: 709196 Tap here' }]) {
+    const { fetch } = fake({ 'POST /api/v1/tasks/mail/create': res(200, { id: 't1' }), 'GET /api/v1/tasks/completed': res(200, { tasks: [{ id: 't1', status: 'completed', results }] }) });
+    const dir = tmp();
+    fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ key: KEY }));
+    assert.equal(await createInbox({ dir, fetch, ...quick }).getCode('a@x.com'), '709196', JSON.stringify(results));
+  }
+});
+
+test('when no code is in the answer the error shows what AYCD returned', async () => {
+  const { fetch } = fake({ 'POST /api/v1/tasks/mail/create': res(200, { id: 't1' }), 'GET /api/v1/tasks/completed': res(200, { tasks: [{ id: 't1', status: 'completed', results: { code: null } }] }) });
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ key: KEY }));
+  await assert.rejects(createInbox({ dir, fetch, ...quick }).getCode('a@x.com'), /AYCD returned: \{"code":null\}/);
+});

@@ -76,8 +76,10 @@ function createInbox({ dir, fetch = globalThis.fetch, now = Date.now, sleep = (m
         if (state === 'timeout') throw new Error('No code mail arrived in time');
         const results = task.results || {};
         if (results.errorStatus) throw new Error(`${results.errorStatus}: ${results.errorMessage || ''}`);
-        const code = extractCode(typeof results === 'object' ? Object.values(results).join('\n') : String(results));
-        if (!code) throw new Error('The mail had no 6-digit code');
+        // Each extracted element may be text, a list or an object, so read the whole result as text.
+        const blob = typeof results === 'string' ? results : JSON.stringify(results);
+        const code = extractCode(blob);
+        if (!code) throw new Error('The mail had no 6-digit code. AYCD returned: ' + blob.slice(0, 160));
         return code;
       }
       await sleep(pollMs);
