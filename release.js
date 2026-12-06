@@ -7,11 +7,12 @@ const { REPO } = require('./src/update');
 
 const version = require('./package.json').version;
 const tag = `v${version}`;
-const run = (cmd, args) => execFileSync(cmd, args, { cwd: __dirname, stdio: 'inherit', shell: process.platform === 'win32' });
+const out = path.join(__dirname, 'build', 'release', 'RushDesk.exe');   // built apart, so a running RushDesk.exe never blocks a release
+const run = (cmd, args) => execFileSync(cmd, args, { cwd: __dirname, stdio: 'inherit', shell: cmd === 'npm' && process.platform === 'win32', env: { ...process.env, RD_OUT: out } });
 
-const exists = (() => { try { execFileSync('gh', ['release', 'view', tag, '--repo', REPO], { stdio: 'ignore', shell: process.platform === 'win32' }); return true; } catch { return false; } })();
+const exists = (() => { try { execFileSync('gh', ['release', 'view', tag, '--repo', REPO], { stdio: 'ignore' }); return true; } catch { return false; } })();
 if (exists) { console.error(`${tag} is already released on ${REPO}. Raise the version in package.json first.`); process.exit(1); }
 run('npm', ['test']);
 run('npm', ['run', 'build']);
-run('gh', ['release', 'create', tag, path.join(__dirname, 'RushDesk.exe'), '--repo', REPO, '--title', `Rush Desk ${version}`, '--notes', process.argv[2] || `Rush Desk ${version}`]);
+run('gh', ['release', 'create', tag, out, '--repo', REPO, '--title', `Rush Desk ${version}`, '--notes', process.argv[2] || `Rush Desk ${version}`]);
 console.log(`Released ${tag}. Installed copies update within 30 minutes of being open.`);
