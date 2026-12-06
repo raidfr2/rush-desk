@@ -193,10 +193,11 @@ async function refreshOnce() {
   seenHolds = new Set(hs.map((h) => h.holdId));
   header(); holdCard();
   if (tab === 'log') logView();
+  if (tab === 'counter' && counterAt && Date.now() - counterAt > 30e3) counterLoad();
   if (tab === 'detail') { nextLine(); if (!paused) await detailLines(); }
 }
 function header() {
-  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['lottery', 'Lottery'], ['accounts', 'Accounts']];
+  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['lottery', 'Lottery'], ['counter', 'Counter'], ['accounts', 'Accounts']];
   render($('#nav'), tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join(''));
   render($('#headline'), esc(S.headline));
   const up = S.update && S.update.ready ? `<span class="mut">Version ${esc(S.update.latest)} is installed.</span> <button data-a="restart" class="pri">Restart to use it</button> ` : '';
@@ -211,7 +212,7 @@ function holdCard() {
 function tickCounts() { document.querySelectorAll('#hold .count').forEach((el) => { el.textContent = left(Number(el.dataset.expires) - Date.now() - skew); }); }
 
 function go(next) { tab = next; draw(); header(); }
-function draw() { drawn++; lastHtml.delete($('#main')); ({ plan: planView, shows: showsView, tickets: ticketsView, settings: settingsView, log: logView, detail: detailView, accounts: accountsView, proxies: proxiesView, lottery: lotteryView })[tab](); }
+function draw() { drawn++; lastHtml.delete($('#main')); ({ plan: planView, shows: showsView, tickets: ticketsView, settings: settingsView, log: logView, detail: detailView, accounts: accountsView, proxies: proxiesView, lottery: lotteryView, counter: counterView })[tab](); }
 
 async function windowsOf(id) {
   if (!winCache[id] || Date.now() - winCache[id].at > 60e3) winCache[id] = { at: Date.now(), list: (await api('windows?showId=' + encodeURIComponent(id))).windows };
@@ -222,6 +223,7 @@ async function planView() {
   const head = '<div class="row"><h2>Plan</h2><button data-a="reset" title="Forget what was already held or given up">Reset progress</button></div><p class="mut">The same every day. A chosen number is never lowered; only “Any” takes fewer. A time left at “—” follows “Any time”.</p>';
   if (!ids.length) { $('#main').innerHTML = head + '<div class="card mut">No shows yet. Add one from Shows.</div>'; return; }
   if (!$('#main').dataset.plan) $('#main').innerHTML = head + '<div class="card mut">Loading…</div>';
+  ids.sort((a, b) => S.stars.includes(b) - S.stars.includes(a));
   const blocks = await Promise.all(ids.map(async (id) => {
     const show = S.plan.shows[id]; let list = [], err = '';
     try { list = await windowsOf(id); } catch (e) { err = e.message; }
@@ -229,7 +231,7 @@ async function planView() {
     const select = (t) => `<select data-cell="${id}" data-time="${esc(t)}" data-name="${esc(show.name)}">${choices.map(([v, l]) => `<option value="${v}" ${String(show.cells[t] ?? '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
     const carts = `<label class="mut">Carts <select data-carts="${id}" title="How many holds (carts) to place for this show each day, per account">${[['', 'No limit'], ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4']].map(([v, l]) => `<option value="${v}" ${String(show.carts || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
     const cartSel = (t) => `<select data-cart-time="${id}" data-time="${esc(t)}" title="Most carts for this time, all accounts together">${[['', 'No limit'], ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4']].map(([v, l]) => `<option value="${v}" ${String((show.cartTimes || {})[t] || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-    return `<div class="card"><div class="row"><b>${esc(show.name)}</b><div class="row">${carts}<button data-a="remove" data-id="${id}">Remove</button></div></div>
+    return `<div class="card"><div class="row"><span class="row" style="justify-content:flex-start;gap:4px">${starBtn(id)}<b>${esc(show.name)}</b></span><div class="row">${carts}<button data-a="remove" data-id="${id}">Remove</button></div></div>
       <div class="mut">${esc(S.shows?.[id] || err || '')}</div><div class="scroll"><table><tr><th>Any time</th>${times.map((t) => `<th>${esc(t.slice(0, 5))}</th>`).join('')}</tr><tr><td>${select('any')}</td>${times.map((t) => `<td>${select(t)}</td>`).join('')}</tr><tr><td class="mut">Carts at time</td>${times.map((t) => `<td>${cartSel(t)}</td>`).join('')}</tr></table></div></div>`;
   }));
   if (mine !== drawn || tab !== 'plan') return;
@@ -247,6 +249,39 @@ async function showsView() {
   }
   showList();
 }
+let counter = null, counterAt = 0, counterOnly = false;
+const counterOpen = new Set();
+async function counterLoad() { counterAt = Date.now(); try { counter = await api('counter'); } catch (e) { counter = { error: e.message }; } counterRender(); }
+async function counterView() {
+  $('#main').innerHTML = '<h2>Ticket counter</h2><div class="card mut">Loading…</div>';
+  await counterLoad();
+}
+/** Rows for one day's shows: starred first (stable), or only the starred ones. */
+function counterRows(shows) {
+  const list = shows.filter((s) => !counterOnly || S.stars.includes(s.id)).sort((a, b) => S.stars.includes(b.id) - S.stars.includes(a.id));
+  return { list, tickets: list.reduce((n, s) => n + s.tickets, 0), windows: list.reduce((n, s) => n + s.windows, 0), lottery: list.reduce((n, s) => n + s.lottery, 0), upcoming: list.reduce((n, s) => n + s.upcoming, 0) };
+}
+function counterTable(list) {
+  if (!list.length) return '<div class="mut" style="padding:8px 0">Nothing yet.</div>';
+  return `<div class="scroll"><table><tr><th></th><th>Show</th><th>Tickets</th><th>Rush windows</th><th>Lottery windows</th></tr>${list.map((s) => `<tr><td>${starBtn(s.id)}</td><td>${esc(s.name)}</td><td><b>${s.tickets}</b>${s.upcoming ? ` <span class="mut">+${s.upcoming} later</span>` : ''}</td><td>${s.windows}</td><td>${s.lottery}</td></tr>`).join('')}</table></div>`;
+}
+function counterRender() {
+  if (tab !== 'counter' || !$('#main')) return;
+  const c = counter;
+  if (!c || c.error) { $('#main').innerHTML = `<h2>Ticket counter</h2><div class="card bad">${esc(c ? c.error : 'Loading…')}</div>`; return; }
+  const t = counterRows(c.today.shows);
+  const dayName = (d) => new Date(d + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  const days = c.history.map((d) => ({ d, r: counterRows(d.shows) })).filter((x) => x.r.list.length);
+  $('#main').innerHTML = `<div class="row"><h2>Ticket counter</h2><div class="row"><label class="mut"><input type="checkbox" id="counter-only" ${counterOnly ? 'checked' : ''}> Starred only</label>
+      <label class="switch"><input type="checkbox" id="counter-on" ${c.enabled ? 'checked' : ''}><span class="track"></span><span class="state">${c.enabled ? 'Counting' : 'Paused'}</span></label>
+      <select id="counter-int" title="How often the shows are looked at">${[1, 2, 5, 10, 15, 30].map((m) => `<option value="${m}" ${c.intervalMin === m ? 'selected' : ''}>every ${m} min</option>`).join('')}</select>
+      <button data-a="counterscan">Count now</button></div></div>
+    <p class="mut">Rush tickets that dropped, counted from the biggest stock seen on each window, on the day the window opens. Lottery shows are counted as windows. ${c.lastScan ? 'Last look: ' + new Date(c.lastScan).toLocaleTimeString() : 'Not looked yet.'}${c.lastError ? ' · <span class="bad">' + esc(c.lastError) + '</span>' : ''} This PC only.</p>
+    <div class="card"><div class="row"><div><div class="mut">Today · ${esc(dayName(c.today.day))}</div><div class="count">${t.tickets} <span class="mut" style="font:14px system-ui">tickets dropped</span></div></div>
+      <div class="mut" style="text-align:right">${t.windows} rush window${t.windows === 1 ? '' : 's'} opened<br>${t.lottery} lottery window${t.lottery === 1 ? '' : 's'}${t.upcoming ? '<br>' + t.upcoming + ' more expected later today' : ''}</div></div>${counterTable(t.list)}</div>
+    <h3>Earlier days</h3>${days.map(({ d, r }) => `<div class="card"><button class="title" style="width:100%;display:flex;justify-content:space-between;border:0;background:none;padding:0;text-align:left" data-a="counterday" data-id="${d.day}"><span><b>${esc(dayName(d.day))}</b> <span class="mut">${esc(d.day)}</span></span><span><b>${r.tickets}</b> <span class="mut">tickets · ${r.windows} rush · ${r.lottery} lottery ${counterOpen.has(d.day) ? '▲' : '▼'}</span></span></button>${counterOpen.has(d.day) ? counterTable(r.list) : ''}</div>`).join('') || '<div class="card mut">No earlier days yet. The counter fills in as it looks.</div>'}`;
+}
+
 let lotteryCache = {};
 async function lotteryView() {
   const mine = drawn, city = S.settings.city;
@@ -263,9 +298,9 @@ function lotteryList() {
   const list = lotteryCache[S.settings.city];
   if (!list || !$('#list')) return;
   const q = query.toLowerCase();
-  render($('#list'), list.filter((s) => (s.name + s.venue).toLowerCase().includes(q)).map((s) => {
+  render($('#list'), list.filter((s) => (s.name + s.venue).toLowerCase().includes(q)).sort((a, b) => S.stars.includes(b.id) - S.stars.includes(a.id)).map((s) => {
     const about = [esc(s.venue), s.price != null ? thisCity().currency + esc(s.price) : '', s.available ? '<span class="ok">open now</span>' : ''].filter(Boolean).join(' · ');
-    return `<div class="card show"><div class="head"><button class="title" data-a="lottotoggle" data-id="${s.id}" aria-expanded="${openLottery.has(s.id)}"><span><b>${esc(s.name)}</b><span class="mut">${about}</span>${s.note ? `<span class="mut">${esc(s.note)}</span>` : ''}</span><span class="mut">${openLottery.has(s.id) ? '▲' : '▼'}</span></button></div><div id="l-${s.id}"></div></div>`;
+    return `<div class="card show"><div class="head">${starBtn(s.id)}<button class="title" data-a="lottotoggle" data-id="${s.id}" aria-expanded="${openLottery.has(s.id)}"><span><b>${esc(s.name)}</b><span class="mut">${about}</span>${s.note ? `<span class="mut">${esc(s.note)}</span>` : ''}</span><span class="mut">${openLottery.has(s.id) ? '▲' : '▼'}</span></button></div><div id="l-${s.id}"></div></div>`;
   }).join('') || '<div class="card mut">No lottery shows found.</div>');
   list.filter((s) => openLottery.has(s.id)).forEach((s) => lotteryTimes(s.id));
 }
@@ -285,6 +320,9 @@ async function lotteryTimes(id) {
       <input id="lp-${id}" placeholder="Phone number" value="${esc(f.phone || '')}"><input id="lc-${id}" placeholder="Country code (optional)" style="width:11em" value="${esc(f.cc || '')}"><input id="lu-${id}" placeholder="Pick-up name" value="${esc(f.name || '')}"></div>
     <div class="row"><span class="mut">Applies with every active account.</span><button class="pri" data-a="lottoapply" data-id="${id}">Apply for lottery</button></div></div>` : '<div class="times mut">No performances are taking lottery entries right now.</div>');
 }
+const starBtn = (id) => { const on = S.stars.includes(id); return `<button class="star ${on ? 'on' : ''}" data-a="star" data-id="${id}" aria-pressed="${on}" title="${on ? 'Remove star' : 'Star: keep at the top'}">${on ? '★' : '☆'}</button>`; };
+/** A star changed on any tab: redraw whichever list is on screen so it agrees everywhere. */
+function starsChanged() { if (tab === 'shows') showList(); else if (tab === 'lottery') lotteryList(); else if (tab === 'counter') counterRender(); else draw(); }
 function showList() {
   const list = showCache[S.settings.city];
   if (!list || !$('#list')) return;
@@ -292,7 +330,7 @@ function showList() {
   const seen = list.filter((s) => (s.name + s.venue).toLowerCase().includes(q)).sort((a, b) => starred(b) - starred(a));
   render($('#list'), seen.map((s) => {
     const about = [esc(s.venue), s.price != null ? thisCity().currency + esc(s.price) : '', s.available ? '<span class="ok">open now</span>' : ''].filter(Boolean).join(' · ');
-    return `<div class="card show"><div class="head"><button class="star ${starred(s) ? 'on' : ''}" data-a="star" data-id="${s.id}" aria-pressed="${starred(s)}" title="${starred(s) ? 'Remove star' : 'Star: keep at the top'}">${starred(s) ? '★' : '☆'}</button>
+    return `<div class="card show"><div class="head">${starBtn(s.id)}
       <button class="title" data-a="toggle" data-id="${s.id}" aria-expanded="${openShows.has(s.id)}"><span><b>${esc(s.name)}</b><span class="mut">${about}</span></span><span class="mut">${openShows.has(s.id) ? '▲' : '▼'}</span></button></div><div id="t-${s.id}"></div></div>`;
   }).join('') || '<div class="card mut">Nothing found.</div>');
   seen.filter((s) => openShows.has(s.id)).forEach((s) => showTimes(s.id));
@@ -486,7 +524,9 @@ document.addEventListener('click', (e) => {
   if (a === 'lotteryreload') { lotteryCache = {}; return draw(); }
   if (a === 'reload') { showCache = {}; for (const k in winCache) delete winCache[k]; return draw(); }
   if (a === 'toggle') { openShows.has(id) ? openShows.delete(id) : openShows.add(id); return showList(); }
-  if (a === 'star') return act(async () => { await api('star', { showId: id, on: !S.stars.includes(id) }); S = await api('state'); showList(); });
+  if (a === 'star') return act(async () => { await api('star', { showId: id, on: !S.stars.includes(id) }); S = await api('state'); starsChanged(); });
+  if (a === 'counterscan') return act(async () => { counter = await api('counter/scan', {}); counterAt = Date.now(); counterRender(); toast(counter.lastError || 'Counted'); });
+  if (a === 'counterday') { counterOpen.has(id) ? counterOpen.delete(id) : counterOpen.add(id); return counterRender(); }
   if (a === 'add') return act(async () => { await api('plan/cell', { showId: id, name: findShow(id).name, time: 'any', value: 2 }); S = await api('state'); await showTimes(id); toast('Added to the plan'); });
   if (a === 'hold') return act(async () => { b.disabled = true; try { await api('hold/now', { showId: id, name: findShow(id).name, showtimeId: b.dataset.w, want: $('#n-' + CSS.escape(b.dataset.w)).value }); toast('Hold placed'); } finally { b.disabled = false; } });
   if (a === 'orders') return act(async () => { myOrders = null; draw(); });
@@ -510,6 +550,9 @@ document.addEventListener('click', (e) => {
 });
 document.addEventListener('change', (e) => {
   clickedBtn = null;
+  if (e.target.id === 'counter-only') { counterOnly = e.target.checked; return counterRender(); }
+  if (e.target.id === 'counter-on') return act(async () => { counter = await api('counter/settings', { enabled: e.target.checked }); counterRender(); });
+  if (e.target.id === 'counter-int') return act(async () => { counter = await api('counter/settings', { intervalMin: Number(e.target.value) }); counterRender(); });
   if (e.target.id === 'city') { const city = e.target.value; return act(async () => { await api('settings', { city }); S = await api('state'); draw(); }); }
   const acc = e.target.closest('input[data-a="active"]');
   if (acc) { syncAccountSwitch(acc); return act(async () => { await api('accounts/toggle', { id: acc.dataset.id, active: acc.checked }); S = await api('state'); draw(); }); }

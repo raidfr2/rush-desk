@@ -162,7 +162,7 @@ ${o.confirmation ? `<div class="code">${esc(o.confirmation)}</div>` : ''}
 </div></div></body></html>`;
 }
 
-function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir, pdfSaveDir = null, render = renderPdf, sync = null, updater = null, restart = () => {}, inbox = null }) {
+function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir, pdfSaveDir = null, render = renderPdf, sync = null, updater = null, restart = () => {}, inbox = null, counter = null }) {
   const namesFor = (b) => (b.randomName === true ? randomName() : { firstName: b.firstName, lastName: b.lastName });
   const emailsOf = (b) => [...new Set((Array.isArray(b.emails) ? b.emails : [b.email]).map((x) => String(x || '').trim()).filter(Boolean))];
   const changed = () => { store.save(); engine.forget(); engine.kick(); };
@@ -197,6 +197,9 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       store.log('info', `lottery entered for ${ids.length} performance(s): ${results.filter((r) => r.ok).length}/${results.length} accounts`);
       return { results };
     },
+    'GET /api/counter': () => { if (!counter) throw new Error('Counter is off'); return counter.snapshot(); },
+    'POST /api/counter/scan': async () => { if (!counter) throw new Error('Counter is off'); await counter.scan(); return counter.snapshot(); },
+    'POST /api/counter/settings': (b) => { if (!counter) throw new Error('Counter is off'); counter.set({ enabled: b.enabled, intervalMin: b.intervalMin }); return counter.snapshot(); },
     'POST /api/star': (b) => {
       const id = String(b.showId || '');
       if (!/^\d+$/.test(id)) throw new Error('bad show');

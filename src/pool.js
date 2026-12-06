@@ -68,6 +68,8 @@ function createPool({ store, settings, fetch, trace }) {
 
     async shows(location) { return clientFor(need().id).shows(location); },
     async lotteryWindows(showId) { return clientFor(need().id).lotteryWindows(showId); },
+    /** Every lottery performance of a show, open or not yet open (for the ticket counter). */
+    async lotteryAll(showId) { return clientFor(need().id).lotteryWindows(showId, true); },
     /** Enters the lottery with every active account (or just the given ones). A failing account is reported, the others still go. */
     async enterLottery(entry, ids) {
       const accounts = ids ? ids.map(byId).filter(Boolean) : active();
