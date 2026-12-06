@@ -64,10 +64,22 @@ const restart = () => {
 const counter = createCounter({ dir: dataDir, client, settings, trace });
 const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, pdfProfileDir, pdfSaveDir, sync, updater, restart, inbox: createInbox({ dir: dataDir }), counter, pages: createPageWatch({ quit: () => { note('window closed: quitting'); engine.stop(); process.exit(0); }, timer: !process.env.RD_KEEPALIVE }) });
 
-server.on('error', (e) => {
-  if (e.code === 'EADDRINUSE') { openWindow(); setTimeout(() => process.exit(0), 500); return; }   // already running: just show it
-  note('server: ' + e.message);
-  process.exit(1);
+/** Another Rush Desk is running on this port: ask it to quit. False when the port belongs to something else. */
+async function closeRunningCopy() {
+  try {
+    const state = await (await globalThis.fetch(URL_ + '/api/state', { signal: AbortSignal.timeout(3000) })).json();
+    if (!state || !state.plan) return false;   // not Rush Desk: leave it alone
+    await globalThis.fetch(URL_ + '/api/quit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(3000) });
+    return true;
+  } catch { return false; }
+}
+// Opening Rush Desk while it is already running replaces the running copy (so a new version always replaces the old one).
+let tookOver = false, listenTries = 0;
+server.on('error', async (e) => {
+  if (e.code !== 'EADDRINUSE') { note('server: ' + e.message); process.exit(1); }
+  if (listenTries === 0) { tookOver = await closeRunningCopy(); if (tookOver) note('closed the copy that was already running'); }
+  if (!tookOver || ++listenTries > 20) { note('port ' + PORT + ' is busy'); openWindow(); setTimeout(() => process.exit(0), 500); return; }   // not ours / will not close: just show it
+  setTimeout(() => server.listen(PORT, '127.0.0.1'), 500);   // wait for the old copy to let go of the port
 });
 // New upcoming tickets get their public link by themselves: once at start, then every 10 minutes.
 const checkTickets = () => publishNewTickets({ client, publisher })
