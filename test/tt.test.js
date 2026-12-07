@@ -187,3 +187,42 @@ test('orders are mapped from TodayTix My Orders into plain rows', async () => {
     { show: 'Pre-Existing Condition', venue: 'Some Theater', date: '2026-12-04', time: '20:30', seats: 2, section: 'Orchestra', row: 'A', seatNumbers: ['10', '12'], status: 'CHARGED', confirmation: 'T1' });
   assert.equal(o.at, Date.parse('2026-12-04T20:30:00-05:00'));
 });
+
+test('a whole login goes out through ONE proxy: the nonce only works from the IP that fetched it', async () => {
+  const used = [];
+  let pins = 0;
+  const answer = { 'GET /id/v1/nonce': { data: { signup_nonce: 'n1', delay_millis: 0 } }, 'POST /id/v1/email': { data: { customer_id: 9 } }, 'POST /api/v2/login': { data: {} } };
+  const fetch = async () => { throw new Error('an unpinned request went out'); };
+  fetch.pin = () => {
+    const id = ++pins;
+    return async (url, o = {}) => {
+      const key = `${o.method || 'GET'} ${new URL(url).pathname}`;
+      used.push([key, id]);
+      return { status: 200, text: async () => JSON.stringify(answer[key] || {}) };
+    };
+  };
+  const client = createClient({ store: { account: {}, save() {} }, fetch, settings: () => ({ requestTimeoutMs: 5000 }) });
+  await client.loginRequest('old@x.com');
+  assert.deepEqual(used.map((u) => u[0]), ['GET /id/v1/nonce', 'POST /id/v1/email', 'POST /api/v2/login']);
+  assert.equal(new Set(used.map((u) => u[1])).size, 1);
+});
+
+test('a dead proxy during the account check is replaced by another one', async () => {
+  let pins = 0;
+  const fetch = async () => { throw new Error('unpinned'); };
+  const seenPins = [];
+  fetch.pin = () => {
+    const id = ++pins;
+    return async (url, o = {}) => {
+      const key = `${o.method || 'GET'} ${new URL(url).pathname}`;
+      seenPins.push([key, id]);
+      if (id === 1) throw new Error('proxy CONNECT failed: HTTP 502');
+      const body = { 'GET /id/v1/nonce': { data: { signup_nonce: 'n1' } }, 'POST /id/v1/email': { data: { customer_id: 9 } }, 'POST /api/v2/login': { data: {} } }[key];
+      return { status: 200, text: async () => JSON.stringify(body || {}) };
+    };
+  };
+  const client = createClient({ store: { account: {}, save() {} }, fetch, settings: () => ({ requestTimeoutMs: 5000 }) });
+  await client.loginRequest('old@x.com');
+  assert.deepEqual(seenPins.at(-1), ['POST /api/v2/login', 2]);
+  assert.equal(seenPins.filter(([k]) => k === 'POST /id/v1/email').every(([, id]) => id === 2), true);
+});

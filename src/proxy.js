@@ -13,6 +13,13 @@ const SCHEMES = ['http', 'https', 'socks5', 'socks'];
 function parseProxy(raw) {
   const s = String(raw || '').trim();
   if (!s) return null;
+  // "host:port:user:pass" (the form proxy vendors such as Webshare list), password may itself contain ':'.
+  const colon = /^([^\s:@/]+):(\d{1,5}):([^:\s@/]+):(\S+)$/.exec(s);
+  if (colon) {
+    const port = Number(colon[2]);
+    if (port < 1 || port > 65535) return null;
+    return { scheme: 'http', host: colon[1], port, username: colon[3], password: colon[4] };
+  }
   const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s);
   let u;
   try { u = new URL(hasScheme ? s : 'http://' + s); } catch { return null; }
@@ -209,13 +216,20 @@ function fetchViaProxy(url, options = {}, proxy = null) {
   });
 }
 
-/** A fetch-compatible function that sends every call through a fresh random proxy from `proxies()`. */
+/**
+ * A fetch-compatible function that sends every call through a fresh random proxy from `proxies()`.
+ * `.pin()` returns one that keeps a single random proxy for all of its calls (for flows tied to one IP, like login).
+ */
 function proxyFetch({ proxies = () => [], trace } = {}) {
-  return (url, options = {}) => {
-    const proxy = randomProxy(proxies());
+  const via = (pinned) => (url, options = {}) => {
+    const proxy = pinned !== undefined ? pinned : randomProxy(proxies());
     if (trace && proxy) trace('proxy', `using ${proxy.host}:${proxy.port} (${proxy.scheme})`);
+    if (trace && !proxy && cleanList(proxies()).length) trace('error', 'none of the saved proxies could be read, so this request goes out direct');
     return fetchViaProxy(url, options, proxy);
   };
+  const fetch = via();
+  fetch.pin = () => via(randomProxy(proxies()));
+  return fetch;
 }
 
 module.exports = { parseProxy, cleanList, randomProxy, firefoxProxyPrefs, fetchViaProxy, proxyFetch };

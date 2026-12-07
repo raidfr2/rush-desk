@@ -96,6 +96,9 @@ test('parseProxy understands the supported forms', () => {
   assert.deepEqual(parseProxy('https://h:8443'), { scheme: 'https', host: 'h', port: 8443, username: '', password: '' });
   assert.deepEqual(parseProxy('socks5://u:p@h:1080'), { scheme: 'socks5', host: 'h', port: 1080, username: 'u', password: 'p' });
   assert.deepEqual(parseProxy('socks://h:1080'), { scheme: 'socks5', host: 'h', port: 1080, username: '', password: '' });
+  assert.deepEqual(parseProxy('1.2.3.4:8080:user:pa55'), { scheme: 'http', host: '1.2.3.4', port: 8080, username: 'user', password: 'pa55' });   // host:port:user:pass (Webshare)
+  assert.deepEqual(parseProxy('1.2.3.4:8080:user:pa:ss'), { scheme: 'http', host: '1.2.3.4', port: 8080, username: 'user', password: 'pa:ss' });
+  assert.equal(parseProxy('1.2.3.4:99999:user:pass'), null);
   assert.equal(parseProxy(''), null);
   assert.equal(parseProxy('http://'), null);
   assert.equal(parseProxy('ftp://h:21'), null);

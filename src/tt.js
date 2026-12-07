@@ -17,7 +17,8 @@ const HOLD_ERRORS = {
   InvalidNumberOfSeats: ['seats', "That number of seats isn't allowed"],
   PricesChanged: ['refused', 'The price changed'],
 };
-const messageOf = (r) => r.json?.message || r.json?.error?.message || r.json?.errors?.[0]?.message || r.text?.slice(0, 160) || `HTTP ${r.status}`;
+const messageOf = (r) => r.json?.message || r.json?.error?.message || r.json?.errors?.[0]?.message
+  || (/^\s*</.test(r.text || '') ? `HTTP ${r.status} (an error web page, not an answer from TodayTix: the connection or proxy was blocked)` : r.text?.slice(0, 160)) || `HTTP ${r.status}`;
 
 function classify(r) {
   if (r.status === 429) return new HoldError('rate', 'Too many requests');
@@ -50,12 +51,14 @@ function createClient({ store, account = () => store.account, fetch = globalThis
     return h;
   }
 
+  let via = null;   // while a login runs: the one proxy all of its requests share
+
   async function send(url, options) {
     // Only the method, path, status, time and TodayTix's own error text are traced: never headers or bodies.
     const what = `${options.method || 'GET'} ${new URL(url).pathname}`;
     const began = Date.now();
     try {
-      const r = await fetch(url, { ...options, signal: AbortSignal.timeout(settings().requestTimeoutMs) });
+      const r = await (via || fetch)(url, { ...options, signal: AbortSignal.timeout(settings().requestTimeoutMs) });
       const text = await r.text();
       let json = null;
       try { json = text ? JSON.parse(text) : null; } catch {}
@@ -151,16 +154,24 @@ function createClient({ store, account = () => store.account, fetch = globalThis
       if (!e.includes('@')) throw new Error('Enter your e-mail');
       const a = account();
       if (a.email !== e) { a.email = e; store.save(); }
-      let known = { exists: true };
-      try { known = await registerEmail(e); } catch (err) { trace('info', 'could not check whether the account exists: ' + err.message); }   // fall back to a plain login
-      if (!known.exists) {
-        const first = String(firstName).trim(), last = String(lastName).trim();
-        if (!first || !last) throw new Error('No account for this e-mail yet: type a first and last name to create it');
-        await createCustomer(e, known.code, first, last);
-        trace('info', 'created a new TodayTix account for ' + e);
-      }
-      const r = await call('POST', '/api/v2/login', { body: { email: e }, retry: false });
-      if (r.status >= 300) throw new Error(messageOf(r));
+      // TodayTix ties the sign-up nonce to the IP that fetched it, so the whole login uses ONE proxy (a new one if that proxy is dead).
+      const pin = () => (typeof fetch.pin === 'function' ? fetch.pin() : null);
+      try {
+        let known = { exists: true };
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          via = pin();
+          try { known = await registerEmail(e); break; }
+          catch (err) { trace('info', `could not check whether the account exists (try ${attempt}/3): ${err.message}`); known = { exists: true }; }   // after the last try fall back to a plain login
+        }
+        if (!known.exists) {
+          const first = String(firstName).trim(), last = String(lastName).trim();
+          if (!first || !last) throw new Error('No account for this e-mail yet: type a first and last name to create it');
+          await createCustomer(e, known.code, first, last);
+          trace('info', 'created a new TodayTix account for ' + e);
+        }
+        const r = await call('POST', '/api/v2/login', { body: { email: e }, retry: false });
+        if (r.status >= 300) throw new Error(messageOf(r));
+      } finally { via = null; }
     },
     async loginVerify(email, code) {
       const e = String(email || '').trim().toLowerCase();
