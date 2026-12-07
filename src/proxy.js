@@ -28,7 +28,9 @@ function parseProxy(raw) {
   const host = u.hostname;
   if (!host) return null;
   const defaultPort = scheme === 'https' ? 443 : scheme === 'http' ? 80 : 1080;
-  const port = u.port ? Number(u.port) : (hasScheme ? defaultPort : null);   // a scheme-less entry needs an explicit port
+  // A scheme-less entry needs an explicit port. The URL parser hides the scheme's default one (80 for http), so read it from the text.
+  const typed = hasScheme ? null : /:(\d{1,5})(?:\/.*)?$/.exec(s.replace(/^[^@]*@/, ''));
+  const port = u.port ? Number(u.port) : (hasScheme ? defaultPort : (typed ? Number(typed[1]) : null));
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   const dec = (v) => { try { return v ? decodeURIComponent(v) : ''; } catch { return v; } };
   return { scheme: scheme === 'socks' ? 'socks5' : scheme, host, port, username: dec(u.username), password: dec(u.password) };
@@ -232,4 +234,23 @@ function proxyFetch({ proxies = () => [], trace } = {}) {
   return fetch;
 }
 
-module.exports = { parseProxy, cleanList, randomProxy, firefoxProxyPrefs, fetchViaProxy, proxyFetch };
+/**
+ * Can this proxy reach TodayTix? Asks for a sign-up nonce (what login starts with) through it.
+ * Resolves { ok, ms, error }; never throws and never includes the proxy's login.
+ */
+async function probeProxy(proxy, { url, headers, timeoutMs = 15000 }) {
+  const began = Date.now();
+  try {
+    const r = await fetchViaProxy(url, { headers, signal: AbortSignal.timeout(timeoutMs) }, proxy);
+    const text = await r.text();
+    const ms = Date.now() - began;
+    if (/^\s*</.test(text)) return { ok: false, ms, error: `HTTP ${r.status} (an error web page: blocked)` };
+    let json = null; try { json = JSON.parse(text); } catch {}
+    if (r.status === 200 && (json?.data?.signup_nonce || json?.signup_nonce)) return { ok: true, ms };
+    return { ok: false, ms, error: `HTTP ${r.status}${json?.message ? ': ' + json.message : ''}` };
+  } catch (e) {
+    return { ok: false, ms: Date.now() - began, error: String(e.message || e).split(proxy.password || ' ').join('***') };
+  }
+}
+
+module.exports = { probeProxy, parseProxy, cleanList, randomProxy, firefoxProxyPrefs, fetchViaProxy, proxyFetch };

@@ -253,3 +253,68 @@ test('page pings reach the page watch: open beats, closing says goodbye, bad ids
   assert.deepEqual(seen, [['beat', 'abc123'], ['bye', 'abc123']]);
   s.close();
 });
+
+test('automatic login runs as many at once as the setting says and reports its progress', async () => {
+  let live = 0, peak = 0;
+  const release = [];
+  const inbox = { enabled: () => true, status: () => ({ enabled: true }), getCode: () => { live++; peak = Math.max(peak, live); return new Promise((r) => release.push(() => { live--; r('111222'); })); } };
+  const s = await start({ inbox });
+  await s.req('POST', '/api/settings', { loginAtOnce: 2 });
+  const run = s.req('POST', '/api/login/auto', { emails: ['a@x.com', 'b@x.com', 'c@x.com', 'd@x.com', 'e@x.com'], firstName: 'Sam', lastName: 'Lee' });
+  const until = async (f) => { for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 5)); };
+  await until(() => release.length === 2);
+  assert.equal(peak, 2);
+  let st = (await s.req('GET', '/api/state')).json.login;
+  assert.deepEqual({ total: st.total, done: st.done, running: st.running }, { total: 5, done: 0, running: 2 });
+  release.shift()();
+  await until(() => release.length === 2);   // the freed slot is taken by the next e-mail at once
+  st = (await s.req('GET', '/api/state')).json.login;
+  assert.deepEqual({ total: st.total, done: st.done, running: st.running }, { total: 5, done: 1, running: 2 });
+  while (release.length || live) { if (release.length) release.shift()(); await new Promise((r) => setTimeout(r, 5)); }
+  const r = await run;
+  assert.equal(r.json.results.length, 5);
+  assert.equal(peak, 2);
+  assert.equal((await s.req('GET', '/api/state')).json.login, null);   // nothing running any more
+  s.close();
+});
+
+test('the "logins at once" setting defaults to 4 and is a whole number; 0 still logs in one at a time', async () => {
+  const { clean } = require('../src/settings');
+  assert.equal(clean({}).loginAtOnce, 4);
+  assert.equal(clean({ loginAtOnce: 7.6 }).loginAtOnce, 8);
+  const s = await start();
+  await s.req('POST', '/api/settings', { loginAtOnce: 0 });
+  const r = await s.req('POST', '/api/login/auto', { emails: ['a@x.com', 'c@x.com'], firstName: 'Sam', lastName: 'Lee' });
+  assert.equal(r.json.results.filter((x) => x.ok).length, 2);
+  s.close();
+});
+
+test('proxy test checks every saved line, reports progress, and never shows the login or password', async () => {
+  const probed = [];
+  const proxyProbe = async (proxy) => { probed.push(proxy); if (proxy.host === 'bad.example') return { ok: false, ms: 12, error: 'HTTP 403 (blocked page)' }; return { ok: true, ms: 40 }; };
+  const s = await start({ proxyProbe });
+  await s.req('POST', '/api/proxies', { list: ['1.1.1.1:80:me:secretpw', 'bad.example:8080:me:secretpw', 'garbage', ''] });
+  assert.equal((await s.req('POST', '/api/proxies/test', {})).json.started, true);
+  let r;
+  for (let i = 0; i < 200; i++) { r = (await s.req('GET', '/api/proxies/test')).json; if (!r.running) break; await new Promise((x) => setTimeout(x, 5)); }
+  assert.equal(r.running, false);
+  assert.deepEqual({ total: r.total, done: r.done, ok: r.ok }, { total: 3, done: 3, ok: 1 });
+  assert.deepEqual(r.results.map((x) => [x.line, x.label, x.ok]), [[1, '1.1.1.1:80', true], [2, 'bad.example:8080', false], [3, 'garbage', false]]);
+  assert.match(r.results[1].error, /403/);
+  assert.match(r.results[2].error, /read/);
+  assert.equal(probed.length, 2);   // the unreadable line is not sent anywhere
+  assert.equal(JSON.stringify(r).includes('secretpw'), false);
+  assert.equal(JSON.stringify((await s.req('GET', '/api/state')).json.proxyTest).includes('secretpw'), false);
+  s.close();
+});
+
+test('proxy test with nothing saved says so, and a second start while running is refused', async () => {
+  let release; const gate = new Promise((r) => (release = r));
+  const s = await start({ proxyProbe: async () => { await gate; return { ok: true, ms: 1 }; } });
+  assert.match((await s.req('POST', '/api/proxies/test', {})).json.error, /no proxies/i);
+  await s.req('POST', '/api/proxies', { list: ['1.1.1.1:80'] });
+  assert.equal((await s.req('POST', '/api/proxies/test', {})).json.started, true);
+  assert.match((await s.req('POST', '/api/proxies/test', {})).json.error, /already/i);
+  release();
+  s.close();
+});

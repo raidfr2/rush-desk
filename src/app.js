@@ -6,7 +6,8 @@ const path = require('node:path');
 const { FIELDS, GROUPS, clean } = require('./settings');
 const { cleanCell, cleanCarts } = require('./plan');
 const { renderPdf } = require('./pdf');
-const { cleanList } = require('./proxy');
+const { cleanList, parseProxy, probeProxy } = require('./proxy');
+const { appHeaders, API: TT_API } = require('./tt');
 const { randomName } = require('./names');
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -162,9 +163,12 @@ ${o.confirmation ? `<div class="code">${esc(o.confirmation)}</div>` : ''}
 </div></div></body></html>`;
 }
 
-function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir, pdfSaveDir = null, render = renderPdf, sync = null, updater = null, restart = () => {}, inbox = null, counter = null, pages = null }) {
+function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir, pdfSaveDir = null, render = renderPdf, sync = null, updater = null, restart = () => {}, proxyProbe = (proxy) => probeProxy(proxy, { url: TT_API + '/id/v1/nonce', headers: appHeaders() }), inbox = null, counter = null, pages = null }) {
   const namesFor = (b) => ({ ...(b.randomName === true ? randomName() : { firstName: b.firstName, lastName: b.lastName }), password: typeof b.password === 'string' ? b.password : '' });
   const emailsOf = (b) => [...new Set((Array.isArray(b.emails) ? b.emails : [b.email]).map((x) => String(x || '').trim()).filter(Boolean))];
+  let proxyTest = null;   // { total, done, ok, running, results: [{ line, label, ok, ms, error }] } of the last proxy test
+  const proxyTestView = (full) => (proxyTest ? (full ? { ...proxyTest } : { total: proxyTest.total, done: proxyTest.done, ok: proxyTest.ok, running: proxyTest.running }) : null);
+  let loginJob = null;   // while automatic login runs: { total, done, ok, running }, shown at the top of the page
   const changed = () => { store.save(); engine.forget(); engine.kick(); };
   const liveHolds = () => Object.values(store.state.holds || {}).filter((h) => h && h.expiresAt > Date.now()).sort((a, b) => a.expiresAt - b.expiresAt);
   const orderById = async (id) => (await client.orders()).orders.find((o) => o.id === id);
@@ -182,7 +186,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       loggedIn: client.loggedIn(), accounts: client.accounts(),
       plan: store.plan, settings: store.settings, fields: FIELDS, groups: GROUPS, holds: liveHolds(), done: store.state.done, fails: store.state.fails,
       ...engine.state(), profile: checkout.profile(), log: store.logs().slice(0, 80), now: Date.now(), stars: store.stars.ids, proxies: store.proxies,
-      inbox: inbox ? inbox.status() : null, sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
+      login: loginJob ? { ...loginJob } : null, proxyTest: proxyTestView(false), inbox: inbox ? inbox.status() : null, sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
     }),
     'GET /api/shows': async (_b, q) => ({ shows: await client.shows(q.get('city') || store.settings.city) }),
     'GET /api/lottery': async (_b, q) => ({ shows: await client.lottery(q.get('city') || store.settings.city) }),
@@ -227,16 +231,24 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       if (!inbox || !inbox.enabled()) throw new Error('Set the AYCD Inbox key first (Accounts tab)');
       const list = emailsOf(b);
       if (!list.length) throw new Error('Enter at least one e-mail');
+      if (loginJob) throw new Error('A login is already running');
       const results = [];
+      const job = loginJob = { total: list.length, done: 0, ok: 0, running: 0 };
       const one = async (email) => {
+        job.running++;
         try {
           await client.loginRequest(email, namesFor(b));
           const code = await inbox.getCode(email.toLowerCase());
           await client.loginVerify(email, code);
-          results.push({ email: email.toLowerCase(), ok: true });
+          results.push({ email: email.toLowerCase(), ok: true }); job.ok++;
         } catch (e) { results.push({ email: email.toLowerCase(), ok: false, error: e.message }); }
+        job.running--; job.done++;
       };
-      for (let i = 0; i < list.length; i += 4) await Promise.all(list.slice(i, i + 4).map(one));
+      // A fixed number of workers, each taking the next e-mail the moment it is free (not in batches that wait for the slowest).
+      const atOnce = Math.max(1, Math.floor(Number(store.settings.loginAtOnce)) || 1);
+      let next = 0;
+      try { await Promise.all(Array.from({ length: Math.min(atOnce, list.length) }, async () => { while (next < list.length) await one(list[next++]); })); }
+      finally { loginJob = null; }
       store.log('info', `auto login: ${results.filter((r) => r.ok).length}/${results.length} accounts`);
       changed();
       return { results };
@@ -286,6 +298,28 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       return {};
     },
     'POST /api/plan/reset': () => { store.state.done = {}; store.state.fails = {}; store.state.carts = {}; changed(); return {}; },
+    'GET /api/proxies/test': () => proxyTestView(true) || { total: 0, done: 0, ok: 0, running: false, results: [] },
+    // Tests every saved proxy against TodayTix a few at a time. Returns at once; poll GET /api/proxies/test or the state.
+    'POST /api/proxies/test': async () => {
+      if (proxyTest && proxyTest.running) throw new Error('A proxy test is already running');
+      const list = cleanList(store.proxies);
+      if (!list.length) throw new Error('There are no proxies saved to test');
+      const run = proxyTest = { total: list.length, done: 0, ok: 0, running: true, results: [] };
+      const lines = list.map((raw, i) => ({ line: i + 1, proxy: parseProxy(raw), raw }));
+      let next = 0;
+      const worker = async () => {
+        while (next < lines.length) {
+          const it = lines[next++];
+          let res;
+          if (!it.proxy) res = { ok: false, ms: 0, error: 'This line could not be read as a proxy' };
+          else { try { res = await proxyProbe(it.proxy); } catch (e) { res = { ok: false, ms: 0, error: String(e.message || e) }; } }
+          run.results[it.line - 1] = { line: it.line, label: it.proxy ? `${it.proxy.host}:${it.proxy.port}` : it.raw.split(/[:@]/)[0].slice(0, 40), ok: !!res.ok, ms: res.ms || 0, error: res.ok ? '' : res.error || 'failed' };
+          run.done++; if (res.ok) run.ok++;
+        }
+      };
+      Promise.all(Array.from({ length: Math.min(10, lines.length) }, worker)).finally(() => { run.running = false; });
+      return { started: true, total: list.length };
+    },
     'POST /api/proxies': (b) => { store.proxies = cleanList(Array.isArray(b.list) ? b.list : String(b.list || '').split(/\r?\n/)); changed(); return { proxies: store.proxies }; },
     'POST /api/settings': (b) => { store.settings = clean({ ...store.settings, ...b }); changed(); return store.settings; },
     'POST /api/hold/now': async (b) => {

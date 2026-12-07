@@ -34,18 +34,23 @@ function toMillis(v) {
   return Number.isFinite(t) ? t : 0;
 }
 
+/** The headers the TodayTix Android app sends with every call. */
+function appHeaders(anonId = crypto.randomUUID()) {
+  const ts = String(Math.floor(Date.now() / 1000));
+  return {
+    'X-TT-Platform': 'android', 'X-TT-Version': '2.341.0', 'X-TT-Retailer': 'todaytix',
+    'X-TT-Time': ts, 'X-TT-Key': crypto.createHash('sha1').update('marathon' + ts).digest('hex'),
+    'X-TT-Device-Locale': 'en_US', Accept: 'application/json', 'X-TT-Anonymous-ID': anonId,
+  };
+}
+
 function createClient({ store, account = () => store.account, fetch = globalThis.fetch, settings, trace = () => {} }) {
   const loggedIn = () => { const a = account(); return !!(a && a.accessToken && a.customerId); };
 
   function headers() {
     const a = account();
-    const ts = String(Math.floor(Date.now() / 1000));
     a.anonId ||= crypto.randomUUID();
-    const h = {
-      'X-TT-Platform': 'android', 'X-TT-Version': '2.341.0', 'X-TT-Retailer': 'todaytix',
-      'X-TT-Time': ts, 'X-TT-Key': crypto.createHash('sha1').update('marathon' + ts).digest('hex'),
-      'X-TT-Device-Locale': 'en_US', Accept: 'application/json', 'X-TT-Anonymous-ID': a.anonId,
-    };
+    const h = appHeaders(a.anonId);
     if (a.accessToken) h.Authorization = 'Bearer ' + a.accessToken;
     if (a.customerId) h['X-TT-Customer-PubID'] = a.customerId;
     return h;
@@ -285,4 +290,4 @@ function createClient({ store, account = () => store.account, fetch = globalThis
     },
   };
 }
-module.exports = { createClient };
+module.exports = { createClient, appHeaders, API };

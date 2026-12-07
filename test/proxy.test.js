@@ -92,6 +92,8 @@ function startSocks5(targetHost, targetPort) {
 
 test('parseProxy understands the supported forms', () => {
   assert.deepEqual(parseProxy('1.2.3.4:8080'), { scheme: 'http', host: '1.2.3.4', port: 8080, username: '', password: '' });
+  assert.deepEqual(parseProxy('1.2.3.4:80'), { scheme: 'http', host: '1.2.3.4', port: 80, username: '', password: '' });   // 80 is the URL default and used to vanish
+  assert.deepEqual(parseProxy('1.2.3.4:443'), { scheme: 'http', host: '1.2.3.4', port: 443, username: '', password: '' });
   assert.deepEqual(parseProxy('http://u:p@h:3128'), { scheme: 'http', host: 'h', port: 3128, username: 'u', password: 'p' });
   assert.deepEqual(parseProxy('https://h:8443'), { scheme: 'https', host: 'h', port: 8443, username: '', password: '' });
   assert.deepEqual(parseProxy('socks5://u:p@h:1080'), { scheme: 'socks5', host: 'h', port: 1080, username: 'u', password: 'p' });

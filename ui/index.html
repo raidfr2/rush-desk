@@ -136,7 +136,7 @@ async function api(route, body) {
 }
 function toast(text) { const t = $('#toast'); t.textContent = text; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => (t.style.display = 'none'), 4000); }
 // Work that takes a while (publishing, making a PDF) shows as a card at the top, like the hold card. It can be minimized.
-const jobs = new Map(); let jobSeq = 0;
+const jobs = new Map(); let jobSeq = 0, loginUi = null;   // loginUi: the job card of a running automatic login
 function jobsDraw() {
   $('#jobs').innerHTML = [...jobs.values()].map((j) => `<div class="card job ${j.state}${j.min ? ' min' : ''}">
     ${j.state === 'running' ? '<span class="spin" aria-hidden="true"></span>' : ''}
@@ -155,7 +155,8 @@ function startJob(title, detail = 'Working…') {
     Object.assign(j, { state, detail, min: false }); jobsDraw();
     if (state === 'done') setTimeout(() => { jobs.delete(id); jobsDraw(); }, 6000);
   };
-  return { done: (d) => finish('done', d), fail: (d) => finish('failed', d) };
+  const update = (t, d) => { const j = jobs.get(id); if (!j || j.state !== 'running') return; Object.assign(j, { title: t, detail: d }); jobsDraw(); };
+  return { done: (d) => finish('done', d), fail: (d) => finish('failed', d), update };
 }
 function jobRun(title, detail, work, doneText) {
   const job = startJob(title, detail);
@@ -191,6 +192,8 @@ async function refreshOnce() {
   const hs = S.holds || [];
   for (const h of hs) if (!seenHolds.has(h.holdId) && S.settings.sound) beep();
   seenHolds = new Set(hs.map((h) => h.holdId));
+  if (loginUi && S.login) loginUi.job.update(`Logging in ${S.login.done}/${S.login.total}`, `${S.login.ok} added${S.login.running ? `, ${S.login.running} in progress right now` : ''}. Asking for each code and reading it from the mailbox.`);
+  if (tab === 'proxies') proxyTestDraw();
   header(); holdCard();
   if (tab === 'log') logView();
   if (tab === 'counter' && counterAt && Date.now() - counterAt > 30e3) counterLoad();
@@ -495,7 +498,28 @@ function proxiesView() {
   const list = S.proxies || [];
   $('#main').innerHTML = `<div class="page-head"><div><h2>Proxies</h2><p class="mut">One proxy per line. Every request is sent through a random one; when a hold lands, its checkout opens in Firefox through that same proxy. Supported: <b>http://</b>, <b>https://</b> and <b>socks5://</b>, optionally with <b>user:pass@</b>. Lines that don't parse are ignored. Empty list = no proxy.</p></div></div>
     <form id="proxyform" class="card"><textarea name="proxies" rows="10" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace;font-size:12.5px">${esc(list.join('\n'))}</textarea>
-    <div class="row" style="margin-top:10px"><span class="mut">${list.length} proxy${list.length === 1 ? '' : 'ies'} saved</span><button class="pri">Save proxies</button></div></form>`;
+    <div class="row" style="margin-top:10px"><span class="mut">${list.length} proxy${list.length === 1 ? '' : 'ies'} saved</span><span><button type="button" data-a="proxytest">Test proxies</button> <button class="pri">Save proxies</button></span></div></form>
+    <div id="proxyresult"></div>`;
+  proxyTestDraw();
+}
+// The proxy test: progress comes with the state; the full list of results is fetched once the test has finished.
+let proxyRes = null, proxyResFor = '';
+function proxyTestDraw() {
+  const box = $('#proxyresult'); if (!box) return;
+  const t = S && S.proxyTest;
+  if (!t) { box.innerHTML = ''; return; }
+  if (t.running) { box.innerHTML = `<div class="card"><span class="spin" aria-hidden="true"></span> <b>Testing proxies ${t.done}/${t.total}</b> <span class="mut">${t.ok} working so far. Each one asks TodayTix for a sign-up nonce, the first step of a login.</span></div>`; return; }
+  const key = `${t.total}/${t.done}/${t.ok}`;
+  if (proxyResFor !== key) {
+    proxyResFor = key;
+    api('proxies/test').then((r) => { proxyRes = r; proxyTestDraw(); }, () => {});
+    return;
+  }
+  const r = proxyRes; if (!r) return;
+  const bad = r.results.filter((x) => x && !x.ok), good = r.results.filter((x) => x && x.ok);
+  const avg = good.length ? Math.round(good.reduce((n, x) => n + x.ms, 0) / good.length) : 0;
+  box.innerHTML = `<div class="card"><b class="${bad.length ? 'bad' : 'ok'}">${good.length} of ${r.total} proxies work</b>${good.length ? ` <span class="mut">(average ${avg} ms)</span>` : ''}
+    ${bad.length ? `<div class="mut" style="margin:8px 0 4px">${bad.length} failed${bad.length > 60 ? ', first 60 shown' : ''}:</div><div style="font-family:ui-monospace,Consolas,monospace;font-size:12.5px;max-height:260px;overflow:auto">${bad.slice(0, 60).map((x) => `<div>line ${x.line} · ${esc(x.label)} · <span class="bad">${esc(x.error)}</span></div>`).join('')}</div>` : ''}</div>`;
 }
 
 document.addEventListener('click', (e) => {
@@ -532,6 +556,7 @@ document.addEventListener('click', (e) => {
   if (a === 'orders') return act(async () => { myOrders = null; draw(); });
   if (a === 'share') return jobRun('Publishing ticket link', 'This takes about 30 seconds: the page is uploaded to Firebase.', () => api('ticket/share', { id }), (r) => (r.opened > 1 ? `Opened ${r.opened} ticket links` : 'Opened the ticket link'));
   if (a === 'pdf') return jobRun('Making PDF', 'The PDF opens in your browser and is saved to your PDF folder when it is ready.', () => api('ticket/pdf', { id }), (r) => `${r.opened > 1 ? `${r.opened} PDFs` : 'PDF'} saved to ${r.saved || 'your PDF folder'}`);
+  if (a === 'proxytest') return act(async () => { const f = $('#proxyform'); await api('proxies', { list: f.elements.proxies.value.split(/\r?\n/) }); proxyRes = null; proxyResFor = ''; await api('proxies/test', {}); S = await api('state'); proxiesView(); });
   if (a === 'jobmin') { const j = jobs.get(Number(id)); if (j) { j.min = !j.min; jobsDraw(); } return; }
   if (a === 'jobclose') { jobs.delete(Number(id)); jobsDraw(); return; }
   if (a === 'qr') { openTickets.has(id) ? openTickets.delete(id) : openTickets.add(id); return renderTickets(); }
@@ -588,9 +613,11 @@ document.addEventListener('submit', (e) => {
       const password = f.elements.password.value.trim();
       localStorage.setItem('rd-random', randomName ? '1' : '0');
       if (S.inbox && S.inbox.enabled) {
-        return jobRun('Logging in', 'Asking for each code and reading it from the mailbox. This can take a minute or two.',
-          () => api('login/auto', { emails, firstName, lastName, randomName, password }).then(async (r) => { S = await api('state'); showCache = {}; return r; }),
-          (r) => { const bad = r.results.filter((x) => !x.ok); draw(); return bad.length ? `${r.results.length - bad.length} of ${r.results.length} logged in. ${bad[0].email}: ${bad[0].error}` : `${r.results.length} account${r.results.length === 1 ? '' : 's'} logged in`; });
+        const job = startJob(`Logging in 0/${emails.length}`, 'Asking for each code and reading it from the mailbox. This can take a minute or two.');
+        loginUi = { job, total: emails.length };
+        return api('login/auto', { emails, firstName, lastName, randomName, password }).then(async (r) => { S = await api('state'); showCache = {}; return r; }).then(
+          (r) => { const bad = r.results.filter((x) => !x.ok); loginUi = null; draw(); job.done(bad.length ? `${r.results.length - bad.length} of ${r.results.length} logged in. ${bad[0].email}: ${bad[0].error}` : `${r.results.length} account${r.results.length === 1 ? '' : 's'} logged in`); },
+          (e) => { loginUi = null; job.fail(e.message); });
       }
       const { results } = await api('login/request', { emails, firstName, lastName, randomName, password });
       loginRows = results.map((r) => ({ email: r.email, error: r.ok ? '' : r.error }));
