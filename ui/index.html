@@ -476,7 +476,7 @@ function inboxCard() {
   const i = S.inbox;
   if (!i) return '';
   return `<h3>E-mail codes</h3><div class="card"><p class="mut">With an AYCD Inbox key the login codes are read from the mailbox for you: you only type the e-mails and press Log in. ${i.enabled ? '<span class="ok">Key saved.</span>' : 'No key yet.'}</p>
-    <div class="row"><input id="inboxkey" placeholder="Inbox-…" style="flex:1" autocomplete="off"><input id="inboxtpl" placeholder="Template id (optional)" value="${esc(i.templateId || '')}" style="width:14em"></div>
+    <div class="row"><input id="inboxkey" placeholder="Inbox-…" value="${esc(i.key || '')}" style="flex:1" autocomplete="off" spellcheck="false"><input id="inboxtpl" placeholder="Template id (optional)" value="${esc(i.templateId || '')}" style="width:14em"></div>
     <div class="row" style="justify-content:flex-end;margin-top:8px">${i.enabled ? '<button class="ghost" data-a="inboxclear">Remove key</button>' : ''}<button data-a="inboxsave">Save key</button></div></div>`;
 }
 

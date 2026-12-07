@@ -62,7 +62,7 @@ const restart = () => {
   engine.stop(); setTimeout(() => process.exit(0), 200);
 };
 const counter = createCounter({ dir: dataDir, client, settings, trace });
-const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, pdfProfileDir, pdfSaveDir, sync, updater, restart, inbox: createInbox({ dir: dataDir }), counter, pages: createPageWatch({ quit: () => { note('window closed: quitting'); engine.stop(); process.exit(0); }, timer: !process.env.RD_KEEPALIVE }) });
+const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, pdfProfileDir, pdfSaveDir, sync, updater, restart, inbox: createInbox({ dir: dataDir, trace }), counter, pages: createPageWatch({ quit: () => { note('window closed: quitting'); engine.stop(); process.exit(0); }, timer: !process.env.RD_KEEPALIVE }) });
 
 /** Another Rush Desk is running on this port: ask it to quit. False when the port belongs to something else. */
 async function closeRunningCopy() {

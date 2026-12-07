@@ -28,6 +28,16 @@ function extractCode(text) {
   return m ? m[1] : null;
 }
 
+const MAIL_ELEMENT = 'rdmail';   // asks AYCD to hand back the whole mail body too, so it can be shown in the log
+/** The full mail text out of a task's results, whatever shape AYCD used for it. */
+function mailOf(results) {
+  const v = results && typeof results === 'object' ? results[MAIL_ELEMENT] : null;
+  if (v == null) return '';
+  if (typeof v === 'string') return v;
+  if (Array.isArray(v)) return v.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join('\n');
+  return JSON.stringify(v, null, 2);
+}
+
 const errorText = (p) => {
   if (p && typeof p === 'object') {
     for (const k of ['errorMessage', 'message', 'error', 'detail', 'title']) if (p[k]) return String(p[k]);
@@ -37,7 +47,7 @@ const errorText = (p) => {
 };
 
 /** dir: the data folder (settings are kept in inbox.json there). */
-function createInbox({ dir, fetch = globalThis.fetch, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 3000, timeoutS = 180 }) {
+function createInbox({ dir, fetch = globalThis.fetch, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 3000, timeoutS = 180, trace = () => {} }) {
   const file = path.join(dir, 'inbox.json');
   let cfg = { key: '', templateId: '', base: '' };
   try { cfg = { ...cfg, ...JSON.parse(fs.readFileSync(file, 'utf8')) }; } catch {}
@@ -60,7 +70,7 @@ function createInbox({ dir, fetch = globalThis.fetch, now = Date.now, sleep = (m
     const made = await request('POST', '/api/v1/tasks/mail/create', {
       templateId: cfg.templateId || '', group, email, receivedAt: Math.floor(now() / 1000) - 120,
       mailFilters: [{ target: 'from', comparator: 'includes', value: 'todaytix' }],
-      mailElements: [{ name: 'code', target: 'body', regex: '\b\d{6}\b' }], timeout: timeoutS,
+      mailElements: [{ name: 'code', target: 'body', regex: '\b\d{6}\b' }, { name: MAIL_ELEMENT, target: 'body', regex: '[\\s\\S]+' }], timeout: timeoutS,
     });
     if (made.status >= 400) throw new Error(`AYCD could not start the mail task (${made.status}): ${errorText(made.json)}`);
     const id = made.json?.id;
@@ -75,10 +85,15 @@ function createInbox({ dir, fetch = globalThis.fetch, now = Date.now, sleep = (m
         if (state === 'error' || state === 'failed') throw new Error(errorText(task) || 'AYCD task failed');
         if (state === 'timeout') throw new Error('No code mail arrived in time');
         const results = task.results || {};
+        const mail = mailOf(results);
+        // The whole task as AYCD sent it, then the mail itself with its real line breaks (the key is never part of it).
+        trace('info', `AYCD mail task for ${email}:\n${JSON.stringify(task, null, 2)}${mail ? `\n----- the mail -----\n${mail}\n----- end of mail -----` : ''}`);
         if (results.errorStatus) throw new Error(`${results.errorStatus}: ${results.errorMessage || ''}`);
-        // Each extracted element may be text, a list or an object, so read the whole result as text.
-        const blob = typeof results === 'string' ? results : JSON.stringify(results);
-        const code = extractCode(blob);
+        // Each extracted element may be text, a list or an object, so read the result as text. The full mail is left out
+        // here: stray 6-digit numbers in it (colours, ids) must not be mistaken for the code.
+        const { [MAIL_ELEMENT]: _mail, ...rest } = typeof results === 'object' && !Array.isArray(results) ? results : {};
+        const blob = typeof results === 'string' ? results : JSON.stringify(Array.isArray(results) ? results : rest);
+        const code = extractCode(blob) || extractCode(mail);   // the full mail only when the code element came back empty
         if (!code) throw new Error('The mail had no 6-digit code. AYCD returned: ' + blob.slice(0, 160));
         return code;
       }
@@ -89,8 +104,8 @@ function createInbox({ dir, fetch = globalThis.fetch, now = Date.now, sleep = (m
 
   return {
     enabled: () => Boolean(cfg.key),
-    /** What the page may see: never the key itself. */
-    status: () => ({ enabled: Boolean(cfg.key), templateId: cfg.templateId, base: cfg.base }),
+    /** What the page shows. The app only listens on 127.0.0.1, so the key is shown back to its owner. */
+    status: () => ({ enabled: Boolean(cfg.key), key: cfg.key, templateId: cfg.templateId, base: cfg.base }),
     getCode,
     async save({ key, templateId = '', base: b = '' }) {
       const k = cleanKey(key);

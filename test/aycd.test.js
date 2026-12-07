@@ -56,15 +56,14 @@ test('a failed or timed-out task is reported', async () => {
   await assert.rejects(nokey.getCode('a@x.com'), /key/);
 });
 
-test('saving checks the key, keeps it on disk, and the page never sees it', async () => {
+test('saving checks the key, keeps it on disk, and the page keeps showing it', async () => {
   const { fetch } = fake({ 'GET /api/v1/user/verify': res(200, {}) });
   const dir = tmp();
   const inbox = createInbox({ dir, fetch });
   await assert.rejects(inbox.save({ key: 'nope' }), /does not look like/);
   await inbox.save({ key: KEY, templateId: 'tpl' });
   assert.equal(inbox.enabled(), true);
-  assert.deepEqual(inbox.status(), { enabled: true, templateId: 'tpl', base: '' });
-  assert.equal(JSON.stringify(inbox.status()).includes('Inbox-'), false);
+  assert.deepEqual(inbox.status(), { enabled: true, key: KEY, templateId: 'tpl', base: '' });
   assert.equal(createInbox({ dir, fetch }).enabled(), true);   // survives a restart
   inbox.clear();
   assert.equal(inbox.enabled(), false);
@@ -86,4 +85,32 @@ test('when no code is in the answer the error shows what AYCD returned', async (
   const dir = tmp();
   fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ key: KEY }));
   await assert.rejects(createInbox({ dir, fetch, ...quick }).getCode('a@x.com'), /AYCD returned: \{"code":null\}/);
+});
+
+test('the whole task AYCD returns and the full mail text are written to the log', async () => {
+  const mail = ['Subject: Your TodayTix code', 'Hi Sam,', 'enter this security code: 246810', 'Thanks'].join('\n');
+  const { fetch, seen } = fake({
+    'POST /api/v1/tasks/mail/create': res(200, { id: 't1' }),
+    'GET /api/v1/tasks/completed': res(200, { tasks: [{ id: 't1', status: 'completed', results: { code: '246810', rdmail: mail } }] }),
+  });
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ key: KEY }));
+  const lines = [];
+  const inbox = createInbox({ dir, fetch, trace: (type, text) => lines.push(text), ...quick });
+  assert.equal(await inbox.getCode('me@x.com'), '246810');
+  assert.ok(seen[0].body.mailElements.some((m) => m.name === 'rdmail' && m.target === 'body'));
+  const out = lines.join('\n');
+  assert.ok(out.includes('"status": "completed"'));
+  assert.ok(out.includes(mail));   // the mail itself, with real line breaks
+  assert.equal(out.includes(KEY), false);
+});
+
+test('a 6-digit number inside the full mail is never taken for the code', async () => {
+  const { fetch } = fake({
+    'POST /api/v1/tasks/mail/create': res(200, { id: 't1' }),
+    'GET /api/v1/tasks/completed': res(200, { tasks: [{ id: 't1', status: 'completed', results: { rdmail: '<td style="color:#000000">enter this security code: 246810</td>' } }] }),
+  });
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ key: KEY }));
+  assert.equal(await createInbox({ dir, fetch, ...quick }).getCode('me@x.com'), '246810');
 });
