@@ -318,3 +318,13 @@ test('proxy test with nothing saved says so, and a second start while running is
   release();
   s.close();
 });
+
+test('a big pasted proxy list (thousands of lines) is saved, not refused as too large', async () => {
+  const s = await start();
+  const list = Array.from({ length: 6000 }, (_, i) => `10.${i % 250}.${Math.floor(i / 250)}.1:8080:user${i}:password${i}`);
+  const r = await s.req('POST', '/api/proxies', { list });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.proxies.length, 6000);
+  assert.equal(JSON.stringify(list).length > 1e5, true);   // the old limit would have refused this
+  s.close();
+});

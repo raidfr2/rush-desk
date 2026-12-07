@@ -411,7 +411,8 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
         if (Number(req.headers['content-length'] || 0) > 0 || req.headers['content-type']) return send(415, { error: 'send JSON' });
       }
       let text = '';
-      for await (const chunk of req) { text += chunk; if (text.length > 1e5) return send(413, { error: 'too large' }); }
+      // Only this PC can reach the server, and a pasted proxy list can be big, so the limit is generous.
+      for await (const chunk of req) { text += chunk; if (text.length > 20e6) return send(413, { error: 'That is too much text to send at once (over 20 million characters)' }); }
       try { body = text ? JSON.parse(text) : {}; } catch { return send(400, { error: 'bad JSON' }); }
     }
     try { send(200, await route(body, url.searchParams)); }

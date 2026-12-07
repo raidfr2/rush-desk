@@ -200,7 +200,7 @@ async function refreshOnce() {
   if (tab === 'detail') { nextLine(); if (!paused) await detailLines(); }
 }
 function header() {
-  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['lottery', 'Lottery'], ['counter', 'Counter'], ['accounts', 'Accounts']];
+  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['lottery', 'Lottery'], ['counter', 'Counter'], ['accounts', 'Accounts' + ((S.accounts || []).length ? ` (${S.accounts.length})` : '')]];
   render($('#nav'), tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join(''));
   render($('#headline'), esc(S.headline));
   const up = S.update && S.update.ready ? `<span class="mut">Version ${esc(S.update.latest)} is installed.</span> <button data-a="restart" class="pri">Restart to use it</button> ` : '';
@@ -464,7 +464,8 @@ function accountsView() {
       <label class="switch"><input type="checkbox" data-a="active" data-id="${esc(a.id)}" ${a.active ? 'checked' : ''}><span class="track"></span><span class="state">${a.active ? 'Active' : 'Inactive'}</span></label>
       <button class="ghost" data-a="removeacc" data-id="${esc(a.id)}">Remove</button>
     </div></div>`).join('');
-  $('#main').innerHTML = `<h2>Accounts</h2><p class="mut">Every request is sent with one account, picked at random from the <b>active</b> ones. Turning an account off keeps it signed in but stops it being used.</p>
+  const nActive = list.filter((a) => a.active).length;
+  $('#main').innerHTML = `<h2>Accounts <span class="mut" style="font-weight:400;font-size:14px">${list.length} logged in · ${nActive} active</span></h2><p class="mut">Every request is sent with one account, picked at random from the <b>active</b> ones. Turning an account off keeps it signed in but stops it being used.</p>
     ${rows || '<div class="card mut">No accounts yet. Add one below.</div>'}
     ${loginStep === 1
       ? `<form id="login" class="card"><p class="mut">One e-mail per line (commas work too). Each one gets its own code.</p><textarea name="emails" rows="4" placeholder="you@mail.com&#10;other@mail.com" required></textarea><p class="mut" style="margin:10px 0 6px">An e-mail with no TodayTix account yet gets one created. Its name:</p><label class="row" style="justify-content:flex-start;gap:8px;margin-bottom:6px"><input type="checkbox" name="random" ${localStorage.getItem('rd-random') === "1" ? "checked" : ""}> Give new accounts a random name <span class="mut">(ignores the name fields)</span></label><div class="row" style="justify-content:flex-start"><input name="first" placeholder="First name" value="${esc(localStorage.getItem('rd-first') || '')}"><input name="last" placeholder="Last name" value="${esc(localStorage.getItem('rd-last') || '')}"></div><div class="row" style="justify-content:flex-start;margin-top:6px"><input name="password" type="text" autocomplete="off" spellcheck="false" placeholder="Password for new accounts (optional)"></div><p class="mut" style="margin:4px 0 0">Used only when an account is created. Empty means a random one. It is not saved.</p><div class="row" style="justify-content:flex-end;margin-top:8px"><button class="pri">${S.inbox && S.inbox.enabled ? 'Log in automatically' : 'Ask for code'}</button></div></form>`
