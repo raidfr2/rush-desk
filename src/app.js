@@ -163,7 +163,7 @@ ${o.confirmation ? `<div class="code">${esc(o.confirmation)}</div>` : ''}
 }
 
 function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir, pdfSaveDir = null, render = renderPdf, sync = null, updater = null, restart = () => {}, inbox = null, counter = null, pages = null }) {
-  const namesFor = (b) => (b.randomName === true ? randomName() : { firstName: b.firstName, lastName: b.lastName });
+  const namesFor = (b) => ({ ...(b.randomName === true ? randomName() : { firstName: b.firstName, lastName: b.lastName }), password: typeof b.password === 'string' ? b.password : '' });
   const emailsOf = (b) => [...new Set((Array.isArray(b.emails) ? b.emails : [b.email]).map((x) => String(x || '').trim()).filter(Boolean))];
   const changed = () => { store.save(); engine.forget(); engine.kick(); };
   const liveHolds = () => Object.values(store.state.holds || {}).filter((h) => h && h.expiresAt > Date.now()).sort((a, b) => a.expiresAt - b.expiresAt);

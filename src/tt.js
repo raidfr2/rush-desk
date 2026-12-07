@@ -126,12 +126,12 @@ function createClient({ store, account = () => store.account, fetch = globalThis
   }
 
   /** Creates the TodayTix customer for an address registerEmail found to be new. Signing in afterwards is by e-mailed code. */
-  async function createCustomer(email, code, firstName, lastName) {
+  async function createCustomer(email, code, firstName, lastName, password = '') {
     const t = await call('POST', '/oauth/v1/token', { form: { client_id: 'android', grant_type: 'authorization_code', code, scope: 'identity' }, retry: false });
     const identity = t.json?.access_token || t.json?.data?.access_token;
     if (t.status >= 300 || !identity) throw new Error(t.status >= 300 ? messageOf(t) : 'TodayTix did not return an identity token');
     const r = await call('POST', '/api/v2/customers', { bearer: identity, retry: false, body: {
-      identity: code, firstName, lastName, email, password: crypto.randomBytes(9).toString('hex') + 'Aa1!',
+      identity: code, firstName, lastName, email, password: password || crypto.randomBytes(9).toString('hex') + 'Aa1!',
       privacyLaw: 'NONE', subscriptionSource: 'SIGNUP', marketingEmailConsent: 'DENIED', shouldVerifyPhone: false,
     } });
     if (r.status >= 300) throw new Error('Could not create the account: ' + messageOf(r));
@@ -148,8 +148,8 @@ function createClient({ store, account = () => store.account, fetch = globalThis
 
   return {
     loggedIn,
-    /** Asks for the e-mailed code. An address with no account yet gets one created first (needs a first and last name). */
-    async loginRequest(email, { firstName = '', lastName = '' } = {}) {
+    /** Asks for the e-mailed code. An address with no account yet gets one created first (needs a first and last name; a password is optional, random when empty). */
+    async loginRequest(email, { firstName = '', lastName = '', password = '' } = {}) {
       const e = String(email || '').trim().toLowerCase();
       if (!e.includes('@')) throw new Error('Enter your e-mail');
       const a = account();
@@ -166,7 +166,9 @@ function createClient({ store, account = () => store.account, fetch = globalThis
         if (!known.exists) {
           const first = String(firstName).trim(), last = String(lastName).trim();
           if (!first || !last) throw new Error('No account for this e-mail yet: type a first and last name to create it');
-          await createCustomer(e, known.code, first, last);
+          const pass = String(password || '').trim();
+          if (pass && pass.length < 8) throw new Error('The password needs at least 8 characters');
+          await createCustomer(e, known.code, first, last, pass);
           trace('info', 'created a new TodayTix account for ' + e);
         }
         const r = await call('POST', '/api/v2/login', { body: { email: e }, retry: false });

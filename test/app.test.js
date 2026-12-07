@@ -222,7 +222,10 @@ test('a PDF is saved into the PDF folder as well as opened', async () => {
 test('asking for a code passes the typed name, or a random one for each e-mail when asked', async () => {
   const s = await start();
   await s.req('POST', '/api/login/request', { emails: ['a@x.com'], firstName: 'Sam', lastName: 'Lee' });
-  assert.deepEqual(s.calls.find((c) => c[0] === 'loginRequest')[2], { firstName: 'Sam', lastName: 'Lee' });
+  assert.deepEqual(s.calls.find((c) => c[0] === 'loginRequest')[2], { firstName: 'Sam', lastName: 'Lee', password: '' });
+  s.calls.length = 0;
+  await s.req('POST', '/api/login/request', { emails: ['p@x.com'], firstName: 'Sam', lastName: 'Lee', password: 'My-Pass-123' });
+  assert.equal(s.calls.find((c) => c[0] === 'loginRequest')[2].password, 'My-Pass-123');
   s.calls.length = 0;
   await s.req('POST', '/api/login/request', { emails: ['b@x.com', 'c@x.com'], firstName: 'Sam', lastName: 'Lee', randomName: true });
   const names = s.calls.filter((c) => c[0] === 'loginRequest').map((c) => c[2]);

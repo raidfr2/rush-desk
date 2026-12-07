@@ -226,3 +226,28 @@ test('a dead proxy during the account check is replaced by another one', async (
   assert.deepEqual(seenPins.at(-1), ['POST /api/v2/login', 2]);
   assert.equal(seenPins.filter(([k]) => k === 'POST /id/v1/email').every(([, id]) => id === 2), true);
 });
+
+test('a typed password is used for the new account, and a random one when none is given', async () => {
+  const routes = () => ({
+    'GET /id/v1/nonce': { json: { data: { signup_nonce: 'n1', delay_millis: 0 } } },
+    'POST /id/v1/email': { json: { data: { code: 'grant1' } } },
+    'POST /oauth/v1/token': { json: { access_token: 'identity-tok' } },
+    'POST /api/v2/customers': { json: { data: {} } },
+    'POST /api/v2/login': { status: 201, json: { data: {} } },
+  });
+  const a = setup(routes(), {});
+  await a.client.loginRequest('new@x.com', { firstName: 'Sam', lastName: 'Lee', password: 'My-Pass-123' });
+  assert.equal(JSON.parse(a.seen.find((s) => s.key === 'POST /api/v2/customers').body).password, 'My-Pass-123');
+  const b = setup(routes(), {});
+  await b.client.loginRequest('new@x.com', { firstName: 'Sam', lastName: 'Lee', password: '  ' });
+  assert.match(JSON.parse(b.seen.find((s) => s.key === 'POST /api/v2/customers').body).password, /^[0-9a-f]{18}Aa1!$/);
+});
+
+test('a password that is too short is refused before anything is created', async () => {
+  const { client, seen } = setup({
+    'GET /id/v1/nonce': { json: { data: { signup_nonce: 'n1', delay_millis: 0 } } },
+    'POST /id/v1/email': { json: { data: { code: 'grant1' } } },
+  }, {});
+  await assert.rejects(client.loginRequest('new@x.com', { firstName: 'Sam', lastName: 'Lee', password: 'abc' }), /at least 8/);
+  assert.equal(seen.some((s) => s.key === 'POST /api/v2/customers'), false);
+});
