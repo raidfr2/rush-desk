@@ -91,4 +91,4 @@ function createSync({ store, fetch = globalThis.fetch, project = PROJECT, apiKey
     },
   };
 }
-module.exports = { createSync, mergeAccounts };
+module.exports = { createSync, mergeAccounts, PROJECT, API_KEY };

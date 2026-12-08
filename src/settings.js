@@ -24,6 +24,7 @@ const FIELDS = [
   { key: 'afterHoldMs', type: 'number', def: 0, unit: 'ms', group: 'Timing', label: 'Pause after a hold ends', help: 'Extra rest after a hold expires or you finish it, before the next one.' },
   { key: 'requestTimeoutMs', type: 'number', def: 15000, unit: 'ms', group: 'Timing', label: 'Request timeout', help: 'Give up on a single request after this long.' },
   { key: 'maxFails', type: 'number', def: 5, unit: '', group: 'Limits', label: 'Failures before giving up', help: 'Real refusals on one performance before the bot leaves it alone.' },
+  { key: 'cartMultiplier', type: 'number', def: 1, unit: '×', group: 'Limits', label: 'Requests per needed cart', help: 'Ask for more carts than you need, at the same time, each on its own account. If a time needs 1 cart and this is 2, two accounts ask at once. Needs a cart limit for that time to know how many are needed (otherwise 1 is needed). Extra carts that land can be finished. 0 counts as 1.' },
   { key: 'autoUnlock', type: 'toggle', def: true, group: 'Limits', label: 'Unlock rush automatically', help: 'If a first hold is refused, ask TodayTix to unlock rush for that show and try again.' },
   { key: 'openCheckout', type: 'toggle', def: true, group: 'Checkout', label: 'Open checkout automatically', help: 'Open Firefox on the checkout page as soon as a hold lands.' },
   { key: 'sound', type: 'toggle', def: true, group: 'Checkout', label: 'Play a sound on a hold', help: 'A short beep in this window.' },

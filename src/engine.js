@@ -10,7 +10,7 @@ class HoldError extends Error { constructor(kind, message) { super(message); thi
  * trying on every account that does not yet have a live hold: with three accounts you hold up to
  * three carts at once (one per account). An account with a waiting checkout is left alone.
  */
-function createEngine({ api, store, checkout, settings, now = Date.now, log, trace = () => {} }) {
+function createEngine({ api, store, checkout, settings, now = Date.now, log, trace = () => {}, deviceActive = () => true }) {
   const cache = new Map(), unlocked = new Set(), noted = new Set(), status = {};
   let restUntil = 0, restWhy = '', upcoming = null, headline = 'Starting', queue = Promise.resolve(), timer = null, stopped = true;
   const locked = (fn) => { const p = queue.then(fn); queue = p.catch(() => {}); return p; };
@@ -123,6 +123,7 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
     }
     if (!api.loggedIn()) { headline = (api.hasAccounts && api.hasAccounts()) ? 'Activate an account' : 'Log in first'; return pause(s.idleMs, (api.hasAccounts && api.hasAccounts()) ? 'no account is active (Idle check)' : 'not logged in (Idle check)'); }
     if (!store.plan.armed) { headline = 'Plan is off'; return pause(s.idleMs, 'the plan is off (Idle check)'); }
+    if (!deviceActive()) { headline = 'Paused on this device'; return pause(s.idleMs, 'another device is set as the active one (Settings)'); }
     if (restUntil > now()) { headline = 'Pausing'; return pause(restUntil - now(), restWhy); }
     headline = held ? `Watching · ${held} cart${held === 1 ? '' : 's'} held` : 'Watching';
     const waits = [{ ms: s.idleMs, why: 'nothing is due sooner (Idle check)' }];
@@ -152,22 +153,24 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
         const seats = win.seats == null ? '' : ` · ${win.seats} seats left`;
         status[showId] = `${win.time}: ${early ? 'opens soon, trying' : 'open, trying'}${seats}`;
         // Try this window on every account that is still free and allowed to hold it.
-        for (const a of free.slice()) {
+        // Carts still needed x "Requests per needed cart" are asked for at the same time, each on its own account.
+        const eligible = (a) => {
           const done = store.state.done?.[a.id] || {};
           const fails = store.state.fails?.[a.id] || {};
-          const by = store.state.carts?.[a.id] || {};
-          const heldFor = by[cartKey] || 0;
-          if (carts && heldFor >= carts) { once('carts ' + a.id + ' ' + cartKey, `${show.name} ${win.date} (${a.email || a.id}): ${heldFor} of ${carts} carts held, no more for this show today`); continue; }
+          const heldFor = (store.state.carts?.[a.id] || {})[cartKey] || 0;
+          if (carts && heldFor >= carts) { once('carts ' + a.id + ' ' + cartKey, `${show.name} ${win.date} (${a.email || a.id}): ${heldFor} of ${carts} carts held, no more for this show today`); return false; }
           const timeCap = cleanCarts(show.cartTimes?.[win.time]), timeKey = `${cartKey}|${win.time}`, atTime = cartsAt(timeKey);
-          if (timeCap && atTime >= timeCap) { once('timecap ' + timeKey, `${full}: ${atTime} of ${timeCap} carts held at ${win.time} (all accounts), no more for this time`); continue; }
-          if (done[id]) { once('done ' + a.id + ' ' + id, `${full} (${a.email || a.id}): skipped, already held once ("Reset progress" on Plan tries it again)`); continue; }
-          if ((fails[id] || 0) >= s.maxFails) { once('given ' + a.id + ' ' + id, `${full} (${a.email || a.id}): skipped, given up (limit of ${s.maxFails} failures)`); continue; }
+          if (timeCap && atTime >= timeCap) { once('timecap ' + timeKey, `${full}: ${atTime} of ${timeCap} carts held at ${win.time} (all accounts), no more for this time`); return false; }
+          if (done[id]) { once('done ' + a.id + ' ' + id, `${full} (${a.email || a.id}): skipped, already held once ("Reset progress" on Plan tries it again)`); return false; }
+          if ((fails[id] || 0) >= s.maxFails) { once('given ' + a.id + ' ' + id, `${full} (${a.email || a.id}): skipped, given up (limit of ${s.maxFails} failures)`); return false; }
+          return true;
+        };
+        const one = async (a) => {
           const began = now();
           try {
             const hold = await landed(await attempt(showId, win, want, a.id), showId, show.name, win);
             status[showId] = `${win.time}: held ${hold.seats} (${a.email || a.id})`;
-            free.splice(free.indexOf(a), 1);
-            if (!free.length) return pause(Math.max(100, Math.min(s.idleMs, hold.expiresAt - now())), `checking on the hold for ${label}`);
+            return { held: hold };
           } catch (e) {
             status[showId] = `${win.time} (${a.email || a.id}): ${e.message}${seats}`;
             const said = `${label} (${a.email || a.id}): ${e.message} (after ${span(now() - began)})`;
@@ -178,7 +181,7 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
             if (e.kind === 'rate') {
               const why = 'TodayTix said too many requests (Wait when told to slow down)';
               rest(s.rateLimitMs, why); log('error', 'TodayTix says too many requests, resting'); trace('error', said + '. Everything rests');
-              return pause(s.rateLimitMs, why);
+              return { rate: why };
             }
             if (e.kind === 'busy') retry(s.retryBusyMs, 'Retry when seats are in other carts', 'Not counted as a failure');
             else if (e.kind === 'terminal') { const f = (store.state.fails || (store.state.fails = {})); (f[a.id] || (f[a.id] = {}))[id] = s.maxFails; store.save(); log('info', `${show.name} ${win.time} (${a.email || a.id}): ${e.message}`); trace('error', said + '. This performance is left alone for this account'); }
@@ -191,7 +194,24 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
               if (n < s.maxFails) retry(s.retryOpenMs, 'Retry after a failure', `That is failure ${n} of ${s.maxFails}`);
               else { trace('error', `${said}. That is failure ${n} of ${s.maxFails}: giving up on this performance`); waits.push({ ms: s.retryOpenMs, why: 'next round after giving up (Retry after a failure)' }); }
             }
+            return {};
           }
+        };
+        const tried = new Set();
+        for (;;) {
+          const ready = free.filter((a) => !tried.has(a.id) && eligible(a));
+          if (!ready.length) break;
+          const timeCap = cleanCarts(show.cartTimes?.[win.time]);
+          const needed = timeCap ? Math.max(1, timeCap - cartsAt(`${cartKey}|${win.time}`)) : 1;
+          const batch = ready.slice(0, Math.min(ready.length, needed * Math.max(1, s.cartMultiplier || 1)));
+          if (batch.length > 1) trace('try', `  ${needed} cart${needed === 1 ? '' : 's'} needed x ${Math.max(1, s.cartMultiplier || 1)}: asking on ${batch.length} accounts at the same time`);
+          batch.forEach((a) => tried.add(a.id));
+          const results = await Promise.all(batch.map(one));
+          const rate = results.find((r) => r.rate);
+          if (rate) return pause(s.rateLimitMs, rate.rate);
+          let last = null;
+          results.forEach((r, i) => { if (r.held) { last = r.held; free.splice(free.indexOf(batch[i]), 1); } });
+          if (last && !free.length) return pause(Math.max(100, Math.min(s.idleMs, last.expiresAt - now())), `checking on the hold for ${label}`);
         }
       }
       if (next && !/trying|held/.test(status[showId] || '')) status[showId] = `next window ${next.date} ${next.time}`;

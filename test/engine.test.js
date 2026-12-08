@@ -3,7 +3,8 @@ const { createEngine, HoldError } = require('../src/engine');
 const { clean } = require('../src/settings');
 
 // A stand-in for TodayTix: scripted answers, and a record of every call. The engine itself is real.
-function setup({ want = 2, win = {}, answers = [], settings = {}, armed = true, accounts = [{ id: 'a1', email: 'a@b.c' }] } = {}) {
+function setup(opts = {}) {
+  const { want = 2, win = {}, answers = [], settings = {}, armed = true, accounts = [{ id: 'a1', email: 'a@b.c' }] } = opts;
   let t = 1_000_000_000_000;
   const calls = { hold: [], account: [], unlock: [], windows: 0, opened: [] };
   const window = { showtimeId: 'w1', date: '2026-12-02', time: '19:00', opensAt: t / 1000 - 10, closesAt: t / 1000 + 3600, seats: 8, minTickets: 1, maxTickets: 2, ...win };
@@ -22,7 +23,7 @@ function setup({ want = 2, win = {}, answers = [], settings = {}, armed = true, 
   };
   const store = { plan: { armed, shows: { s1: { name: 'Show', cells: { '19:00': want } } } }, state: { done: {}, fails: {}, holds: {}, carts: {} }, save() {} };
   const s = clean(settings);
-  const engine = createEngine({ api, store, checkout: async (h) => { calls.opened.push(h.holdId); }, settings: () => s, now: () => t, log: () => {} });
+  const engine = createEngine({ api, store, checkout: async (h) => { calls.opened.push(h.holdId); }, settings: () => s, now: () => t, log: () => {}, deviceActive: opts.deviceActive });
   return { engine, store, calls, window, advance: (ms) => { t += ms; }, now: () => t };
 }
 
@@ -155,4 +156,28 @@ test('keeps trying on the other account while one account holds', async () => {
   assert.deepEqual(a.calls.hold, [2]);
   assert.deepEqual(a.calls.account, ['a2']);
   assert.equal(a.store.state.holds.a2.holdId, 'h-a2');
+});
+
+test('another device being the chosen one pauses this one and leaves the plan alone', async () => {
+  const { engine, calls } = setup({ deviceActive: () => false });
+  await engine.tick();
+  assert.equal(calls.hold.length, 0);
+  assert.match(engine.state().headline, /device/i);
+});
+test('with nobody chosen as the active device, the bot runs as before', async () => {
+  const { engine, calls } = setup({ deviceActive: () => true });
+  await engine.tick();
+  assert.deepEqual(calls.hold, [2]);
+});
+test('"Requests per needed cart" asks on more accounts at once than the carts needed', async () => {
+  const accounts = [1, 2, 3, 4].map((n) => ({ id: 'a' + n, email: n + '@b.c' }));
+  const one = setup({ want: 1, accounts, settings: { cartMultiplier: 1 } });
+  one.store.plan.shows.s1.cartTimes = { '19:00': 1 };
+  await one.engine.tick();
+  assert.equal(one.calls.hold.length, 1);
+  const two = setup({ want: 1, accounts, settings: { cartMultiplier: 2 } });
+  two.store.plan.shows.s1.cartTimes = { '19:00': 1 };
+  await two.engine.tick();
+  assert.equal(two.calls.hold.length, 2);
+  assert.deepEqual([...new Set(two.calls.account)].length, 2);
 });
