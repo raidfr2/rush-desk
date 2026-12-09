@@ -6,7 +6,7 @@ const path = require('node:path');
 const { FIELDS, GROUPS, clean } = require('./settings');
 const { cleanCell, cleanCarts } = require('./plan');
 const { renderPdf } = require('./pdf');
-const { cleanList, parseProxy, probeProxy } = require('./proxy');
+const { cleanList, parseProxy, probeProxy, randomProxy } = require('./proxy');
 const { appHeaders, API: TT_API } = require('./tt');
 const { randomName } = require('./names');
 
@@ -186,7 +186,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       loggedIn: client.loggedIn(), accounts: client.accounts(),
       plan: store.plan, settings: store.settings, fields: FIELDS, groups: GROUPS, holds: liveHolds(), done: store.state.done, fails: store.state.fails,
       ...engine.state(), profile: checkout.profile(), log: store.logs().slice(0, 80), now: Date.now(), stars: store.stars.ids, proxies: store.proxies,
-      login: loginJob ? { ...loginJob } : null, proxyTest: proxyTestView(false), inbox: inbox ? inbox.status() : null, sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
+      orders: client.ordersProgress ? client.ordersProgress() : null, login: loginJob ? { ...loginJob } : null, proxyTest: proxyTestView(false), inbox: inbox ? inbox.status() : null, sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
     }),
     'GET /api/shows': async (_b, q) => ({ shows: await client.shows(q.get('city') || store.settings.city) }),
     'GET /api/lottery': async (_b, q) => ({ shows: await client.lottery(q.get('city') || store.settings.city) }),
@@ -204,6 +204,21 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     'GET /api/counter': () => { if (!counter) throw new Error('Counter is off'); return counter.snapshot(); },
     'POST /api/counter/scan': async () => { if (!counter) throw new Error('Counter is off'); await counter.scan(); return counter.snapshot(); },
     'POST /api/counter/settings': (b) => { if (!counter) throw new Error('Counter is off'); counter.set({ enabled: b.enabled, intervalMin: b.intervalMin }); return counter.snapshot(); },
+    // One code per request, on one account's own basket. The page sends them one after another.
+    // Make a basket by hand: Firefox opens TodayTix signed in as the chosen account; then the cart id is read from its history and Firefox closes.
+    'POST /api/giftcards/open': async (b) => {
+      if (!client.accounts().some((a) => a.id === b.accountId)) throw new Error('Pick an account');
+      await checkout.openAccount(b.accountId, 'https://www.todaytix.com/');
+      return {};
+    },
+    'POST /api/giftcards/cart': async () => checkout.readCartId(),
+    'POST /api/giftcards/check': async (b) => {
+      const cartId = String(b.cartId || '').trim(), code = String(b.code || '').trim();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cartId)) throw new Error('That is not a cart id (it looks like 716ed379-78c9-46c5-93dd-b55069be065a)');
+      if (!/^[A-Za-z0-9-]{4,40}$/.test(code)) throw new Error('That is not a gift card code');
+      if (!client.accounts().some((a) => a.id === b.accountId)) throw new Error('Pick an account');
+      return client.voucher(b.accountId, cartId, code);
+    },
     'POST /api/star': (b) => {
       const id = String(b.showId || '');
       if (!/^\d+$/.test(id)) throw new Error('bad show');
@@ -215,6 +230,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     'GET /api/detail': () => ({ lines: store.details().slice(0, 400), file: store.detailFile }),
     'GET /api/windows': async (_b, q) => ({ windows: await client.windows(q.get('showId')) }),
     'GET /api/orders': async () => client.orders(),
+    'GET /api/orders/so-far': () => client.ordersSoFar(),
     // One e-mail or a list of them. Each one is asked on its own, so one bad address does not stop the rest.
     'POST /api/login/request': async (b) => {
       const list = (Array.isArray(b.emails) ? b.emails : [b.email]).map((x) => String(x || '').trim()).filter(Boolean);
@@ -299,6 +315,14 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     },
     'POST /api/plan/reset': () => { store.state.done = {}; store.state.fails = {}; store.state.carts = {}; changed(); return {}; },
     'GET /api/proxies/test': () => proxyTestView(true) || { total: 0, done: 0, ok: 0, running: false, results: [] },
+    // Opens Firefox through one saved proxy ("random" = any of them). Nothing is signed in.
+    'POST /api/proxies/open': async (b) => {
+      const list = cleanList(store.proxies);
+      const picked = b.index === 'random' ? randomProxy(list) : parseProxy(list[Number(b.index)]);
+      if (!picked) throw new Error('No proxy to use. Save one on this page first.');
+      await checkout.visitWith(picked, 'https://www.todaytix.com/');
+      return { host: picked.host, port: picked.port };
+    },
     // Tests every saved proxy against TodayTix a few at a time. Returns at once; poll GET /api/proxies/test or the state.
     'POST /api/proxies/test': async () => {
       if (proxyTest && proxyTest.running) throw new Error('A proxy test is already running');

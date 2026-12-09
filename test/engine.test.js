@@ -181,3 +181,11 @@ test('"Requests per needed cart" asks on more accounts at once than the carts ne
   assert.equal(two.calls.hold.length, 2);
   assert.deepEqual([...new Set(two.calls.account)].length, 2);
 });
+test('every show is asked at the same moment, none waits for another', async () => {
+  const accounts = [{ id: 'a1', email: '1@b.c' }, { id: 'a2', email: '2@b.c' }];
+  const { engine, store, calls } = setup({ want: 1, accounts });
+  store.plan.shows.s2 = { name: 'Other', cells: { '19:00': 1 } };
+  await engine.tick();
+  assert.equal(calls.hold.length, 2);
+  assert.equal(new Set(calls.account).size, 2);   // two shows, two different accounts, no account used twice
+});

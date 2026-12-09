@@ -32,7 +32,7 @@ function openWindow() {
 }
 
 const store = openStore(dataDir);
-const note = (text) => { try { fs.appendFileSync(path.join(dataDir, 'app.log'), `${new Date().toISOString()} ${text}\n`); } catch {} };
+const note = (text) => { try { fs.mkdirSync(path.join(dataDir, 'logs'), { recursive: true }); fs.appendFileSync(path.join(dataDir, 'logs', 'app.log'), `${new Date().toISOString()} ${text}\n`); } catch {} };
 process.on('uncaughtException', (e) => note('crash: ' + (e.stack || e.message)));
 process.on('unhandledRejection', (e) => note('rejected: ' + (e?.stack || e)));
 
@@ -40,7 +40,7 @@ const settings = () => store.settings;
 const trace = (type, text, key) => store.detail(type, text, key);
 const fetch = proxyFetch({ proxies: () => store.proxies, trace });
 const client = createPool({ store, settings, trace, fetch });
-const checkout = createCheckout({ settings, defaultProfile: path.join(dataDir, 'firefox-profile'), authCookie: (accountId) => client.authCookie(accountId) });
+const checkout = createCheckout({ settings, defaultProfile: path.join(dataDir, 'firefox-profile'), authCookie: (accountId) => client.authCookie(accountId), proxies: () => store.proxies });
 const engine = createEngine({ api: client, store, settings, checkout: (hold) => checkout.open(hold), log: (type, text) => store.log(type, text), trace });
 const ui = packed ? sea.getAsset('ui.html', 'utf8') : fs.readFileSync(path.join(root, 'ui', 'index.html'), 'utf8');
 const openUrl = (url) => spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();

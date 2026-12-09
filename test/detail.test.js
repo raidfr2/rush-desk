@@ -60,16 +60,19 @@ test('the detailed log is separate, folds repeats on screen and is written to a 
   store.detail('wait', 'same', 'k'); store.detail('wait', 'same', 'k'); store.detail('try', 'other');
   assert.equal(store.logs().length, 0);
   assert.deepEqual(store.details().map((e) => [e.text, e.n]), [['other', 1], ['same', 2]]);
-  assert.equal(fs.readFileSync(path.join(dir, 'detail.log'), 'utf8').trim().split('\n').length, 3);
+  assert.equal(fs.readFileSync(store.detailFile, 'utf8').trim().split('\n').length, 3);
   for (let i = 0; i < 1200; i++) store.detail('try', 'line ' + i);
   assert.equal(store.details().length, 1000);
 });
-test('the detail file is rolled over before it grows without end', () => {
+test('detail logs live in a logs folder, one file per day, never trimmed; old files move in', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-roll-'));
-  fs.writeFileSync(path.join(dir, 'detail.log'), 'x'.repeat(5 * 1024 * 1024 + 1));
-  openStore(dir).detail('try', 'fresh');
-  assert.ok(fs.existsSync(path.join(dir, 'detail.old.log')));
-  assert.ok(fs.statSync(path.join(dir, 'detail.log')).size < 1000);
+  fs.writeFileSync(path.join(dir, 'detail.log'), 'old\n');
+  const store = openStore(dir);
+  store.detail('try', 'fresh');
+  assert.match(path.basename(store.detailFile), /^detail-\d{4}-\d\d-\d\d\.log$/);
+  assert.equal(path.dirname(store.detailFile), path.join(dir, 'logs'));
+  assert.ok(fs.existsSync(path.join(dir, 'logs', 'detail-before-folder.log')));
+  assert.ok(!fs.existsSync(path.join(dir, 'detail.log')));
 });
 test('each request is traced with its status and time, never with tokens', async () => {
   const lines = [];
@@ -79,4 +82,11 @@ test('each request is traced with its status and time, never with tokens', async
   await assert.rejects(client.unlock('5'));
   assert.match(lines[0], /^POST \/api\/v2\/customers\/me\/rushGrants → 400 in \d+ ms: Nope$/);
   assert.ok(!lines.join().includes('SECRET'));
+});
+test('a gift card code is read from the cart answer: balance when accepted, TodayTix\'s own words when refused', async () => {
+  const mk = (status, json) => createClient({ store: { account: { accessToken: 'T', customerId: 'c' }, save() {} }, fetch: async () => ({ status, text: async () => JSON.stringify(json) }), settings: () => clean({}), trace: () => {} });
+  const bad = await mk(400, { error: { code: 'INVALID_VOUCHER', message: 'This voucher has no remaining balance.' } }).voucher('cart', 'ABCD1234', 'a@b.c');
+  assert.deepEqual([bad.ok, bad.message], [false, 'This voucher has no remaining balance.']);
+  const good = await mk(201, { data: { total: { amount: 25120, currency: 'USD' }, voucher: { code: 'X', discount: { amount: 9800, currency: 'USD' }, balance: { amount: 9800, currency: 'USD' }, balanceRemaining: { amount: 0, currency: 'USD' } } } }).voucher('cart', 'ABCD1234', 'a@b.c');
+  assert.equal(good.ok, true); assert.equal(good.voucher.balance.amount, 9800); assert.equal(good.voucher.left.amount, 0);
 });

@@ -200,7 +200,7 @@ async function refreshOnce() {
   if (tab === 'detail') { nextLine(); if (!paused) await detailLines(); }
 }
 function header() {
-  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['lottery', 'Lottery'], ['counter', 'Counter'], ['accounts', 'Accounts' + ((S.accounts || []).length ? ` (${S.accounts.length})` : '')]];
+  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['lottery', 'Lottery'], ['counter', 'Counter'], ['gift', 'Gift cards'], ['accounts', 'Accounts' + ((S.accounts || []).length ? ` (${S.accounts.length})` : '')]];
   render($('#nav'), tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join(''));
   render($('#headline'), esc(S.headline));
   const up = S.update && S.update.ready ? `<span class="mut">Version ${esc(S.update.latest)} is installed.</span> <button data-a="restart" class="pri">Restart to use it</button> ` : '';
@@ -215,7 +215,7 @@ function holdCard() {
 function tickCounts() { document.querySelectorAll('#hold .count').forEach((el) => { el.textContent = left(Number(el.dataset.expires) - Date.now() - skew); }); }
 
 function go(next) { tab = next; draw(); header(); }
-function draw() { drawn++; lastHtml.delete($('#main')); ({ plan: planView, shows: showsView, tickets: ticketsView, settings: settingsView, log: logView, detail: detailView, accounts: accountsView, proxies: proxiesView, lottery: lotteryView, counter: counterView })[tab](); }
+function draw() { drawn++; lastHtml.delete($('#main')); ({ plan: planView, shows: showsView, tickets: ticketsView, settings: settingsView, log: logView, detail: detailView, accounts: accountsView, proxies: proxiesView, gift: giftView, lottery: lotteryView, counter: counterView })[tab](); }
 
 async function windowsOf(id) {
   if (!winCache[id] || Date.now() - winCache[id].at > 60e3) winCache[id] = { at: Date.now(), list: (await api('windows?showId=' + encodeURIComponent(id))).windows };
@@ -374,15 +374,32 @@ const ticketsHead = () => `<div class="row"><h2>My shows</h2><div class="actions
 async function ticketsView() {
   const mine = drawn;
   if (myOrders === null) {
-    $('#main').innerHTML = ticketsHead() + '<div class="card mut">Checking TodayTix…</div>';
-    try { myOrders = await api('orders'); }
+    $('#main').innerHTML = ticketsHead() + '<div class="card mut" id="ordprog">Checking TodayTix…</div>';
+    // List what has been found while the check runs, instead of waiting for the last account.
+    let finished = false, shown = -1;
+    const full = api('orders').then((r) => { finished = true; return r; }, (e) => { finished = true; throw e; });
+    full.catch(() => {});
+    const poll = async () => {
+      while (!finished && mine === drawn && tab === 'tickets') {
+        await new Promise((r) => setTimeout(r, 700));
+        if (finished || mine !== drawn || tab !== 'tickets') return;
+        try {
+          const p = await api('orders/so-far');
+          if (finished || mine !== drawn || tab !== 'tickets' || p.done === shown) continue;
+          shown = p.done;
+          renderTickets(p, `Checking TodayTix… ${p.done}/${p.total} accounts${p.failed ? `, ${p.failed} failed` : ''}`);
+        } catch {}
+      }
+    };
+    poll();
+    try { myOrders = await full; }
     catch (e) { if (mine === drawn && tab === 'tickets') $('#main').innerHTML = ticketsHead() + `<div class="card bad">${esc(e.message)}</div>`; return; }
     if (mine !== drawn || tab !== 'tickets') return;
   }
   renderTickets();
 }
-function renderTickets() {
-  const now = Date.now(), all = myOrders.orders || [], errs = myOrders.errors || [];
+function renderTickets(data = myOrders, note = '') {
+  const now = Date.now(), all = data.orders || [], errs = data.errors || [];
   const day = (d) => new Date(d + 'T12:00:00').toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
   const qrs = (o) => o.barcodes?.length
     ? `<div class="qrs">${o.barcodes.map((b, i) => `<figure><img src="${esc(b.image)}" alt="Ticket ${i + 1}"><figcaption class="mut">Ticket ${i + 1}${b.type ? ' · ' + esc(b.type) : ''}</figcaption></figure>`).join('')}</div>`
@@ -395,13 +412,49 @@ function renderTickets() {
       <div class="mut" style="font-size:12.5px">${esc(o.email)} · bought ${new Date(o.purchasedAt).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</div>${upcoming && openTickets.has(o.id) ? qrs(o) : ''}</div>`;
   };
   const up = all.filter((o) => o.at >= now), past = all.filter((o) => o.at < now).reverse();
-  $('#main').innerHTML = ticketsHead() +
+  $('#main').innerHTML = ticketsHead() + (note ? `<div class="card mut" id="ordprog">${esc(note)}</div>` : '') +
     errs.map((e) => `<div class="card bad">${esc(e)}</div>`).join('') +
-    (all.length ? '' : '<div class="card mut">No tickets bought on these accounts.</div>') +
+    (all.length || note ? '' : '<div class="card mut">No tickets bought on these accounts.</div>') +
     (up.length ? '<h3>Coming up</h3>' + up.map((o) => card(o, true)).join('') : '') +
     (past.length ? '<h3>Past</h3>' + past.map((o) => card(o, false)).join('') : '');
 }
 
+/** Gift cards you hold, applied one after another to ONE account's basket. Nothing is bought. */
+let giftRows = [], giftBusy = false;
+function giftView() {
+  const accs = S.accounts || [];
+  if (giftBusy) return;
+  $('#main').innerHTML = `<div class="row"><h2>Gift cards</h2></div>
+  <p class="mut">Codes you hold, tried one after another on one account's basket (cart). One request every 1.5 s, at most 20 codes, no proxy switching. A valid code is added to that basket; nothing is bought.</p>
+  <form class="card" id="gfform" onsubmit="return false">
+    <label>Account <select name="acc">${accs.map((a) => `<option value="${esc(a.id)}">${esc(a.email || a.id)}</option>`).join('')}</select></label>
+    <div class="actions"><button data-a="giftopen" type="button">Open TodayTix in Firefox</button> <button data-a="giftcart" type="button">Read cart id and close Firefox</button></div>
+    <label>Cart id <input name="cart" type="text" autocomplete="off" spellcheck="false" style="width:100%" placeholder="filled in by the button above, or paste it"></label>
+    <label>Codes, one per line <textarea name="codes" rows="5" spellcheck="false" style="width:100%"></textarea></label>
+    <button data-a="giftcheck" class="pri">Check codes</button>
+  </form><div id="gfres">${giftRows.map(giftRow).join('')}</div>`;
+}
+const gm = (m) => (m ? `${m.currency === 'USD' ? '$' : m.currency === 'GBP' ? '£' : ''}${(m.amount / 100).toFixed(2)}${m.currency && !['USD', 'GBP'].includes(m.currency) ? ' ' + m.currency : ''}` : '—');
+const giftDetail = (r) => (r.voucher ? `<div class="mut">Balance <b>${gm(r.voucher.balance)}</b> · applied to this basket ${gm(r.voucher.used)} · left on the card ${gm(r.voucher.left)} · basket total now ${gm(r.voucher.total)}</div>` : '');
+const giftRow = (r) => `<div class="card ${r.ok ? '' : r.pending ? 'mut' : 'bad'}"><b>${esc(r.code)}</b> · ${r.pending ? 'checking…' : r.ok ? '<span class="ok">Accepted</span>' : esc(r.message || 'Refused')}${giftDetail(r)}${r.body ? `<div class="mut" style="font-size:12.5px;word-break:break-all">${esc(r.body)}</div>` : ''}</div>`;
+async function giftCheck() {
+  const f = $('#gfform'), cart = (f.elements.cart.value.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i) || [''])[0];
+  const codes = [...new Set(f.elements.codes.value.split(/\s+/).map((x) => x.trim()).filter(Boolean))];
+  if (!cart) return toast('Paste the cart id');
+  if (!codes.length) return toast('Paste at least one code');
+  if (codes.length > 20) return toast('At most 20 codes at a time');
+  const acc = f.elements.acc.value;
+  giftBusy = true; giftRows = codes.map((code) => ({ code, pending: true }));
+  const show = () => { const el = $('#gfres'); if (el) el.innerHTML = giftRows.map(giftRow).join(''); };
+  show();
+  for (let i = 0; i < codes.length; i++) {
+    try { const r = await api('giftcards/check', { accountId: acc, cartId: cart, code: codes[i] }); giftRows[i] = { code: codes[i], ok: r.ok, message: r.message, body: r.body, voucher: r.voucher }; }
+    catch (e) { giftRows[i] = { code: codes[i], ok: false, message: e.message }; }
+    show();
+    if (i < codes.length - 1) await new Promise((r) => setTimeout(r, 1500));
+  }
+  giftBusy = false;
+}
 function settingsView() {
   const groups = S.groups || [...new Set(S.fields.map((f) => f.group))].map((name) => ({ name, help: '' }));
   const changed = (f) => (f.type === 'toggle' ? S.settings[f.key] !== f.def : String(S.settings[f.key]) !== String(f.def));
@@ -419,17 +472,20 @@ function settingsView() {
     return `<span class="field${f.unit ? '' : ' nounit'}"><input type="number" name="${f.key}" value="${v}" inputmode="numeric" autocomplete="off"><span class="suf">${esc(f.unit || '')}</span></span>`;
   };
   const row = (f) => `<div class="set"><div><b>${esc(f.label)}</b><small>${esc(f.help)}</small>${defaultNote(f)}</div><div class="ctl">${control(f)}</div></div>`;
-  const body = groups.map((g) => {
+  const renderGroup = (g) => {
     const fields = S.fields.filter((f) => f.group === g.name);
     if (!fields.length) return '';
     return `<section class="group"><div class="gh"><h3>${esc(g.name)}</h3>${g.help ? `<p>${esc(g.help)}</p>` : ''}</div>${fields.map(row).join('')}</section>`;
-  }).join('');
+  };
+  // Gift cards is shown last, under Google Pay.
+  const body = groups.filter((g) => g.name !== 'Gift cards').map(renderGroup).join('');
+  const last = groups.filter((g) => g.name === 'Gift cards').map(renderGroup).join('');
   $('#main').innerHTML = `<form id="form"><div class="page-head"><div><h2>Settings</h2><p class="mut">Timing, limits and checkout behaviour. Changes take effect when you save.</p></div>
     <div class="actions"><span class="dirty" id="dirty" hidden>Unsaved changes</span><button type="button" class="ghost" data-a="defaults">Restore defaults</button><button class="pri" type="submit">Save changes</button></div></div>
     ${body}
     <section class="group"><div class="gh"><h3>Google Pay</h3><p>Sign in once in the checkout profile so checkout opens already signed in.</p></div>
       <div class="set"><div><b>Checkout profile</b><small>Sign into Google in the Firefox window, then close Firefox normally.</small><small class="mono">${esc(S.profile)}</small></div>
-      <div class="ctl"><button type="button" data-a="google">Open Google sign-in</button></div></div></section></form>`;
+      <div class="ctl"><button type="button" data-a="google">Open Google sign-in</button></div></div></section>${last}</form>`;
 }
 function logView() {
   render($('#main'), '<h2>Log</h2>' + (S.log.map((e) => `<div class="row" style="justify-content:flex-start;padding:6px 0;border-bottom:1px solid var(--line)"><span class="mut">${new Date(e.at).toLocaleTimeString()}</span><span class="${e.type === 'hold' ? 'ok' : e.type === 'fail' || e.type === 'error' ? 'bad' : ''}">${esc(e.text)}</span></div>`).join('') || '<div class="card mut">Nothing yet.</div>') +
@@ -500,9 +556,13 @@ function proxiesView() {
   $('#main').innerHTML = `<div class="page-head"><div><h2>Proxies</h2><p class="mut">One proxy per line. Every request is sent through a random one; when a hold lands, its checkout opens in Firefox through that same proxy. Supported: <b>http://</b>, <b>https://</b> and <b>socks5://</b>, optionally with <b>user:pass@</b>. Lines that don't parse are ignored. Empty list = no proxy.</p></div></div>
     <form id="proxyform" class="card"><textarea name="proxies" rows="10" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace;font-size:12.5px">${esc(list.join('\n'))}</textarea>
     <div class="row" style="margin-top:10px"><span class="mut">${list.length} proxy${list.length === 1 ? '' : 'ies'} saved</span><span><button type="button" data-a="proxytest">Test proxies</button> <button class="pri">Save proxies</button></span></div></form>
-    <div id="proxyresult"></div>`;
+    <div id="proxyresult"></div>
+    <div class="card" style="margin-top:14px"><b>Open Firefox through a proxy</b> <p class="mut" style="margin:6px 0">Firefox opens TodayTix through the proxy you pick. Nothing is signed in. The bot's Firefox is closed first, so save anything open in it.</p>
+    <div class="row"><span><select id="pxpick"><option value="random">Random saved proxy</option>${list.map((p, i) => `<option value="${i}">${esc(maskProxy(p))}</option>`).join('')}</select></span><button type="button" data-a="proxyopen" ${list.length ? '' : 'disabled'}>Open Firefox</button></div></div>`;
   proxyTestDraw();
 }
+// Shows a proxy without its login: host:port only.
+const maskProxy = (p) => { const colon = /^([^\s:@/]+):(\d{1,5}):/.exec(p); if (colon) return `${colon[1]}:${colon[2]}`; return p.replace(/^[a-z0-9+.-]+:\/\//i, '').replace(/^[^@]*@/, '').replace(/\/.*$/, ''); };
 // The proxy test: progress comes with the state; the full list of results is fetched once the test has finished.
 let proxyRes = null, proxyResFor = '';
 function proxyTestDraw() {
@@ -530,6 +590,10 @@ document.addEventListener('click', (e) => {
   clickedBtn = b.tagName === 'BUTTON' ? b : null;
   const a = b.dataset.a, id = b.dataset.id;
   if (a === 'defaults') return fillDefaults();
+  if (a === 'giftcheck') return giftCheck();
+  if (a === 'proxyopen') return act(async () => { const v = $('#pxpick').value; toast('Opening Firefox through the proxy…'); const r = await api('proxies/open', { index: v }); toast(`Firefox opened through ${r.host}:${r.port}`); });
+  if (a === 'giftopen') return act(async () => { const acc = $('#gfform').elements.acc.value; toast('Opening TodayTix in Firefox…'); await api('giftcards/open', { accountId: acc }); toast('Make the basket in Firefox, then press Read cart id'); });
+  if (a === 'giftcart') return act(async () => { const r = await api('giftcards/cart', {}); if (r.cartId) { $('#gfform').elements.cart.value = r.cartId; toast('Cart id read, Firefox closed'); } else toast(r.reason || 'No cart id found'); });
   if (a === 'pause') { paused = !paused; b.textContent = paused ? 'Resume' : 'Pause'; b.classList.toggle('pri', paused); return; }
   if (a === 'arm') return act(() => api('plan/armed', { armed: !S.plan.armed }));
   if (a === 'open') return act(async () => { toast('Opening checkout…'); await api('hold/open', { accountId: id }); });

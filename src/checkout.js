@@ -5,11 +5,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, execFile } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
-const { firefoxProxyPrefs } = require('./proxy');
+const { firefoxProxyPrefs, firefoxProxyFor, randomProxy } = require('./proxy');
 
 /** Write the Firefox proxy prefs for a hold's proxy (or direct when none) into the profile's user.js. */
-function writeFirefoxProxy(profileDir, proxy) {
-  const lines = firefoxProxyPrefs(proxy);
+async function writeFirefoxProxy(profileDir, proxy) {
+  const lines = firefoxProxyPrefs(await firefoxProxyFor(proxy));
   if (!lines.length) { try { fs.rmSync(path.join(profileDir, 'user.js'), { force: true }); } catch {} return; }
   fs.mkdirSync(profileDir, { recursive: true });
   fs.writeFileSync(path.join(profileDir, 'user.js'), lines.join('\n') + '\n');
@@ -52,7 +52,7 @@ async function closeProfile(profileDir) {
 
 const launchDetached = (exe, args) => spawn(exe, args, { detached: true, stdio: 'ignore' }).unref();
 
-function createCheckout({ settings, defaultProfile, authCookie, close = closeProfile, launch = launchDetached }) {
+function createCheckout({ settings, defaultProfile, authCookie, proxies = () => [], close = closeProfile, launch = launchDetached }) {
   const profile = () => settings().profileDir || defaultProfile;
   const firefox = () => {
     const p = settings().firefoxPath;
@@ -77,15 +77,53 @@ function createCheckout({ settings, defaultProfile, authCookie, close = closePro
       await close(dir);
       await prepare(exe, dir);
       writeLoginCookie(dir, cookie);
-      writeFirefoxProxy(dir, hold.proxy || null);
+      await writeFirefoxProxy(dir, hold.proxy || null);
       launch(exe, ['-profile', dir, '-new-window', hold.url]);
+    },
+    /** Open TodayTix in the profile, signed in as one account, so you can make a basket yourself. */
+    async openAccount(accountId, url) {
+      const exe = firefox();
+      const dir = profile();
+      const cookie = await authCookie(accountId);
+      await close(dir);
+      fs.mkdirSync(dir, { recursive: true });
+      writeLoginCookie(dir, cookie);
+      // "Open signed-in Firefox with a random proxy" (Settings): one of the saved proxies, at random; off = direct.
+      await writeFirefoxProxy(dir, settings().giftRandomProxy ? randomProxy(proxies()) : null);
+      launch(exe, ['-profile', dir, '-new-window', url]);
+    },
+    /** Open TodayTix through one given proxy (nothing signed in), for checking a proxy by eye. */
+    async visitWith(proxy, url) {
+      const exe = firefox();
+      const dir = profile();
+      await close(dir);
+      fs.mkdirSync(dir, { recursive: true });
+      await writeFirefoxProxy(dir, proxy);
+      launch(exe, ['-profile', dir, '-new-window', url]);
+    },
+    /** Close this profile's Firefox (saving its history), then find the newest cart id in its history. */
+    async readCartId() {
+      const dir = profile();
+      await close(dir);
+      const db = path.join(dir, 'places.sqlite');
+      if (!fs.existsSync(db)) return { cartId: null, reason: 'Firefox has no history yet. Open TodayTix first.' };
+      const d = new DatabaseSync(db, { readOnly: true });
+      try {
+        const rows = d.prepare("SELECT url FROM moz_places WHERE url LIKE '%todaytix.com%' ORDER BY last_visit_date DESC LIMIT 500").all();
+        const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+        for (const { url } of rows) {
+          const m = /\/carts\/([0-9a-f-]{36})/i.exec(url) || /[?&](?:cartId|cart_id)=([0-9a-f-]{36})/i.exec(url);
+          if (m && uuid.test(m[1])) return { cartId: m[1], reason: '' };
+        }
+        return { cartId: null, reason: 'No cart id in the Firefox history. Make the basket in the Firefox window first, then press this again.' };
+      } finally { d.close(); }
     },
     /** Open the profile on a normal page, to sign into Google. No proxy is applied here. */
     async visit(url) {
       const exe = firefox();
       const dir = profile();
       fs.mkdirSync(dir, { recursive: true });
-      writeFirefoxProxy(dir, null);
+      await writeFirefoxProxy(dir, null);
       launch(exe, ['-profile', dir, '-new-window', url]);
     },
   };

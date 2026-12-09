@@ -138,7 +138,7 @@ test('the detailed log is served to the page', async () => {
   s.store.detail('wait', 'Waiting 1 s');
   const r = await s.req('GET', '/api/detail');
   assert.equal(r.json.lines[0].text, 'Waiting 1 s');
-  assert.match(r.json.file, /detail\.log$/);
+  assert.match(r.json.file, /detail-\d{4}-\d\d-\d\d\.log$/);
   s.close();
 });
 

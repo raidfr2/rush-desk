@@ -127,27 +127,32 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
     if (restUntil > now()) { headline = 'Pausing'; return pause(restUntil - now(), restWhy); }
     headline = held ? `Watching · ${held} cart${held === 1 ? '' : 's'} held` : 'Watching';
     const waits = [{ ms: s.idleMs, why: 'nothing is due sooner (Idle check)' }];
-    for (const [showId, show] of Object.entries(store.plan.shows)) {
-      if (!Object.values(show.cells || {}).some(Boolean)) continue;
-      let list;
-      try { list = await windows(showId); }
-      catch (e) {
+    // Every show is read, and every open window is tried, at the same moment: nothing waits for another show.
+    const shows = Object.entries(store.plan.shows).filter(([, show]) => Object.values(show.cells || {}).some(Boolean));
+    const reads = await Promise.all(shows.map(async ([showId, show]) => {
+      try { return { showId, show, list: await windows(showId) }; }
+      catch (e) { return { showId, show, e }; }
+    }));
+    let rateWhy = null, lastHold = null;
+    const jobs = [];
+    for (const { showId, show, list, e } of reads) {
+      if (e) {
         status[showId] = 'Cannot read showtimes: ' + e.message;
         trace('error', `${show.name}: cannot read showtimes: ${e.message}`);
-        if (e.kind === 'rate') { const why = 'TodayTix said too many requests (Wait when told to slow down)'; rest(s.rateLimitMs, why); return pause(s.rateLimitMs, why); }
+        if (e.kind === 'rate') { const why = 'TodayTix said too many requests (Wait when told to slow down)'; rest(s.rateLimitMs, why); rateWhy = why; continue; }
         waits.push({ ms: s.errorBackoffMs, why: `${show.name}: reading showtimes again (Wait after a connection error)` }); continue;
       }
       let next = null;
-      for (const win of [...list].sort((a, b) => a.opensAt - b.opensAt)) {
+      const attempts = [...list].sort((a, b) => a.opensAt - b.opensAt).map(async (win) => {
         const want = wantFor(show.cells, win.time), id = win.showtimeId;
         const label = `${show.name} ${win.time}`, full = `${show.name} ${win.date} ${win.time}`;
-        if (!want) continue;
+        if (!want) return;
         const carts = cleanCarts(show.carts), cartKey = `${showId}|${win.date}`;
-        if (win.closesAt && win.closesAt * 1000 <= now()) { once('closed ' + id, `${full}: skipped, the window has closed`); continue; }
+        if (win.closesAt && win.closesAt * 1000 <= now()) { once('closed ' + id, `${full}: skipped, the window has closed`); return; }
         const start = (win.opensAt - s.leadSeconds) * 1000;
         if (start > now()) {
           once('later ' + id, `${full}: starts trying in ${span(start - now())}, at ${clock(start)} (opens ${clock(win.opensAt * 1000)}, Start early ${s.leadSeconds} s)`);
-          waits.push({ ms: start - now(), why: `${label}: time to start trying` }); if (!next) next = win; continue;
+          waits.push({ ms: start - now(), why: `${label}: time to start trying` }); if (!next) next = win; return;
         }
         const early = win.opensAt * 1000 > now();
         const seats = win.seats == null ? '' : ` · ${win.seats} seats left`;
@@ -205,17 +210,20 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
           const needed = timeCap ? Math.max(1, timeCap - cartsAt(`${cartKey}|${win.time}`)) : 1;
           const batch = ready.slice(0, Math.min(ready.length, needed * Math.max(1, s.cartMultiplier || 1)));
           if (batch.length > 1) trace('try', `  ${needed} cart${needed === 1 ? '' : 's'} needed x ${Math.max(1, s.cartMultiplier || 1)}: asking on ${batch.length} accounts at the same time`);
-          batch.forEach((a) => tried.add(a.id));
+          batch.forEach((a) => { tried.add(a.id); free.splice(free.indexOf(a), 1); });   // claimed now, so no other show or window picks the same account
           const results = await Promise.all(batch.map(one));
           const rate = results.find((r) => r.rate);
-          if (rate) return pause(s.rateLimitMs, rate.rate);
-          let last = null;
-          results.forEach((r, i) => { if (r.held) { last = r.held; free.splice(free.indexOf(batch[i]), 1); } });
-          if (last && !free.length) return pause(Math.max(100, Math.min(s.idleMs, last.expiresAt - now())), `checking on the hold for ${label}`);
+          if (rate) { rateWhy = rate.rate; return; }
+          results.forEach((r, i) => { if (r.held) lastHold = { hold: r.held, label }; else free.push(batch[i]); });   // an account that did not land a cart is free again
         }
-      }
-      if (next && !/trying|held/.test(status[showId] || '')) status[showId] = `next window ${next.date} ${next.time}`;
+      });
+      jobs.push(Promise.all(attempts).then(() => {
+        if (next && !/trying|held/.test(status[showId] || '')) status[showId] = `next window ${next.date} ${next.time}`;
+      }));
     }
+    await Promise.all(jobs);
+    if (rateWhy) return pause(s.rateLimitMs, rateWhy);
+    if (lastHold && !free.length) return pause(Math.max(100, Math.min(s.idleMs, lastHold.hold.expiresAt - now())), `checking on the hold for ${lastHold.label}`);
     const soonest = waits.reduce((a, b) => (b.ms < a.ms ? b : a));
     const ms = Math.max(100, soonest.ms);
     return pause(ms, soonest.why + (soonest.ms < 100 ? `, set to ${span(soonest.ms)} but never sooner than 100 ms` : ''));

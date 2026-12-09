@@ -8,6 +8,7 @@ const { HoldError } = require('./engine');
 
 function createPool({ store, settings, fetch, trace }) {
   const clients = new Map();   // account id -> its client (each client refreshes its own token)
+  let ordersProg = null;       // progress of the My shows check: { done, total, failed, running }
   const pending = new Map();   // e-mail -> account being logged in, not yet in the list (several can wait at once)
 
   const byId = (id) => store.accounts.find((a) => a.id === id);
@@ -85,18 +86,36 @@ function createPool({ store, settings, fetch, trace }) {
     async windows(showId) { return clientFor(need().id).windows(showId); },
     /** Every logged-in account's tickets, one list. A failing account is reported, not hidden. */
     async orders() {
-      const orders = [], errors = [];
-      for (const a of store.accounts.filter((x) => x.accessToken && x.customerId)) {
-        try { orders.push(...(await clientFor(a.id).orders()).map((o) => ({ ...o, email: a.email, name: a.name }))); }
-        catch (e) { errors.push(`${a.email || 'account'}: ${e.message}`); }
-      }
+      const list = store.accounts.filter((x) => x.accessToken && x.customerId);
+      const orders = [], errors = [], prog = ordersProg = { done: 0, total: list.length, failed: 0, running: true, orders, errors };
+      let next = 0;
+      // Several accounts at once; each request goes out through its own proxy.
+      const worker = async () => {
+        while (next < list.length) {
+          const a = list[next++];
+          try { orders.push(...(await clientFor(a.id).orders()).map((o) => ({ ...o, email: a.email, name: a.name }))); }
+          catch (e) { errors.push(`${a.email || 'account'}: ${e.message}`); prog.failed++; }
+          prog.done++;
+        }
+      };
+      try { await Promise.all(Array.from({ length: Math.min(Math.max(1, Math.floor(Number(settings().ordersAtOnce)) || 1), list.length) }, worker)); }
+      finally { prog.running = false; }
       return { orders: orders.sort((x, y) => x.at - y.at), errors };
     },
+    ordersProgress: () => (ordersProg ? { done: ordersProg.done, total: ordersProg.total, failed: ordersProg.failed, running: ordersProg.running } : null),
+    /** What the running check has found so far, so the page can list it before the check ends. */
+    ordersSoFar: () => (ordersProg ? { ...{ done: ordersProg.done, total: ordersProg.total, failed: ordersProg.failed, running: ordersProg.running }, orders: [...ordersProg.orders].sort((x, y) => x.at - y.at), errors: [...ordersProg.errors] } : { done: 0, total: 0, failed: 0, running: false, orders: [], errors: [] }),
     async hold(showtimeId, count, id) {
       const a = id ? byId(id) : need();
       if (!a || !a.active || !a.customerId) throw new HoldError('terminal', 'Activate at least one account');
       const r = await clientFor(a.id).hold(showtimeId, count);
       return { ...r, accountId: a.id, email: a.email };
+    },
+    /** One gift card code on one account's basket. */
+    async voucher(id, cartId, code) {
+      const a = byId(id);
+      if (!a || !a.accessToken || !a.customerId) throw new HoldError('terminal', 'That account is not logged in');
+      return clientFor(a.id).voucher(cartId, code, a.email);
     },
     async unlock(showId, id) {
       const a = id ? byId(id) : need();

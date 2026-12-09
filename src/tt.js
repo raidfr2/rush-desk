@@ -273,6 +273,20 @@ function createClient({ store, account = () => store.account, fetch = globalThis
       if (expiresAt < Date.now() || expiresAt > Date.now() + 3600e3) expiresAt = 0;   // not a believable expiry
       return { holdId, expiresAt, url: `${SITE}/checkout/basket?holdId=${holdId}`, proxy: r.proxy || null };
     },
+    /** Applies one gift card code to a basket (cart) of this account. Reports what TodayTix answered; never throws on a refusal. */
+    async voucher(cartId, code, email) {
+      needLogin();
+      await ensureFresh();
+      const r = await call('POST', `/api/v3/carts/${encodeURIComponent(cartId)}/vouchers`, { body: { code, email } });
+      if (r.status === 429) throw new HoldError('rate', 'Too many requests');
+      if (r.status >= 500) throw new HoldError('net', `TodayTix error ${r.status}`);
+      if (r.status >= 300) return { status: r.status, ok: false, message: r.json?.error?.message || messageOf(r), reason: r.json?.error?.code || '' };
+      // TodayTix answers with the whole cart; what matters is the voucher part (amounts are in cents).
+      const v = r.json?.data?.voucher;
+      if (!v) return { status: r.status, ok: true, message: 'Accepted, but the answer has no voucher details', body: (r.text || '').slice(0, 400) };
+      const money = (m) => (m && typeof m.amount === 'number' ? { amount: m.amount, currency: m.currency || '' } : null);
+      return { status: r.status, ok: true, message: '', voucher: { code: v.code || code, balance: money(v.balance), used: money(v.discount), left: money(v.balanceRemaining), total: money(r.json.data.total) } };
+    },
     async unlock(showId) {
       needLogin();
       ok(await call('POST', '/api/v2/customers/me/rushGrants', { body: { showId: String(showId) } }));

@@ -45,6 +45,98 @@ function randomProxy(list) {
   return arr.length ? arr[Math.floor(Math.random() * arr.length)] : null;
 }
 
+/**
+ * A local, login-free door to a proxy that needs a username and password. Firefox cannot be given those, so it would
+ * ask for them; instead Firefox talks to 127.0.0.1 and this adds the login on the way out.
+ */
+const forwarders = new Map();
+async function localForwarder(proxy) {
+  const key = `${proxy.host}:${proxy.port}:${proxy.username}`;
+  if (forwarders.has(key)) return forwarders.get(key);
+  const auth = 'Basic ' + Buffer.from(`${proxy.username}:${proxy.password || ''}`).toString('base64');
+  const net = require('node:net');
+  // One client connection (Firefox reuses it for many requests): every request gets the login, and CONNECT tunnels are relayed.
+  const handle = (client) => {
+    client.on('error', () => client.destroy());
+    let pending = Buffer.alloc(0), upstream = null, state = 'head', bodyLeft = 0, busy = false, piping = false;
+    const dropAll = () => { if (upstream) upstream.destroy(); client.destroy(); };
+    const connectUpstream = () => {
+      upstream = net.connect(proxy.port, proxy.host);
+      upstream.on('error', dropAll);
+      upstream.on('close', () => client.destroy());
+      client.on('close', () => upstream && upstream.destroy());
+    };
+    const onData = (d) => {
+      pending = Buffer.concat([pending, d]);
+      if (busy) return;
+      for (;;) {
+        if (state === 'body') {
+          const n = Math.min(bodyLeft, pending.length);
+          if (n) { upstream.write(pending.subarray(0, n)); pending = pending.subarray(n); bodyLeft -= n; }
+          if (bodyLeft > 0) return;
+          state = 'head';
+        }
+        const end = pending.indexOf('\r\n\r\n');
+        if (end < 0) { if (pending.length > 65536) dropAll(); return; }
+        const [line, ...headers] = pending.subarray(0, end).toString('latin1').split('\r\n');
+        pending = pending.subarray(end + 4);
+        if (!upstream && /^CONNECT /i.test(line)) { tunnel(line, headers); return; }
+        if (!upstream) connectUpstream();
+        upstream.write(`${line}\r\nProxy-Authorization: ${auth}\r\n${headers.join('\r\n')}\r\n\r\n`);
+        if (!piping) { upstream.pipe(client); piping = true; }
+        if (headers.some((h) => /^transfer-encoding:.*chunked/i.test(h))) {
+          // A chunked body is passed on as it comes, without counting it.
+          client.removeListener('data', onData);
+          if (pending.length) upstream.write(pending);
+          pending = Buffer.alloc(0);
+          client.pipe(upstream);
+          return;
+        }
+        const cl = headers.map((h) => /^content-length:\s*(\d+)/i.exec(h)).find(Boolean);
+        bodyLeft = cl ? Number(cl[1]) : 0;
+        state = bodyLeft > 0 ? 'body' : 'head';
+      }
+    };
+    const tunnel = (line, headers) => {
+      busy = true;
+      connectUpstream();
+      upstream.once('connect', () => {
+        upstream.write(`${line}\r\nProxy-Authorization: ${auth}\r\n${headers.join('\r\n')}\r\n\r\n`);
+        let reply = Buffer.alloc(0);
+        const onReply = (r) => {
+          reply = Buffer.concat([reply, r]);
+          const e = reply.indexOf('\r\n\r\n');
+          if (e < 0) return;
+          upstream.removeListener('data', onReply);
+          const status = reply.subarray(0, e).toString('latin1').split(' ')[1];
+          if (status !== '200') { client.end(reply.subarray(0, e + 4)); upstream.destroy(); return; }
+          client.write('HTTP/1.1 200 Connection established\r\n\r\n');
+          if (reply.length > e + 4) client.write(reply.subarray(e + 4));
+          client.removeListener('data', onData);
+          if (pending.length) upstream.write(pending);
+          pending = Buffer.alloc(0);
+          upstream.pipe(client); client.pipe(upstream);
+        };
+        upstream.on('data', onReply);
+        busy = false;
+      });
+    };
+    client.on('data', onData);
+  };
+  const server = net.createServer(handle);
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  const f = { port: server.address().port, close: () => { forwarders.delete(key); server.close(); } };
+  forwarders.set(key, f);
+  return f;
+}
+
+/** The proxy Firefox should be given: a proxy with a login goes through the local forwarder; anything else as it is. */
+async function firefoxProxyFor(proxy) {
+  if (!proxy || proxy.scheme === 'socks5' || !proxy.username) return proxy;
+  const f = await localForwarder(proxy);
+  return { ...proxy, scheme: 'http', host: '127.0.0.1', port: f.port, username: '', password: '' };
+}
+
 /** The full set of Firefox proxy prefs, as user.js lines. Empty (null) switches the profile to direct. */
 function firefoxProxyPrefs(proxy) {
   const lines = [];
@@ -253,4 +345,4 @@ async function probeProxy(proxy, { url, headers, timeoutMs = 15000 }) {
   }
 }
 
-module.exports = { probeProxy, parseProxy, cleanList, randomProxy, firefoxProxyPrefs, fetchViaProxy, proxyFetch };
+module.exports = { probeProxy, parseProxy, cleanList, randomProxy, firefoxProxyPrefs, firefoxProxyFor, localForwarder, fetchViaProxy, proxyFetch };

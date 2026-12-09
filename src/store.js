@@ -45,16 +45,18 @@ function openStore(dir) {
     fs.renameSync(file(n) + '.tmp', file(n));
   };
   const entries = read('log', { list: [] }).list;
-  // The detailed log: the latest lines in memory for the page, every line appended to detail.log.
-  const detail = [], detailFile = path.join(dir, 'detail.log');
-  let size = 0;
-  try { size = fs.statSync(detailFile).size; } catch {}
+  // The detailed log: the latest lines in memory for the page, every line appended to a file of its own day
+  // in the logs folder (logs/detail-YYYY-MM-DD.log). Nothing is trimmed or deleted.
+  const detail = [], logDir = path.join(dir, 'logs');
+  const dayName = (d = new Date()) => `detail-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.log`;
+  const detailFile = () => path.join(logDir, dayName());
+  try { fs.mkdirSync(logDir, { recursive: true }); } catch {}
+  // Move the logs of older versions into the folder.
+  for (const [from, to] of [['detail.log', 'detail-before-folder.log'], ['detail.old.log', 'detail-before-folder-old.log'], ['app.log', 'app.log']]) {
+    try { if (fs.existsSync(path.join(dir, from)) && !fs.existsSync(path.join(logDir, to))) fs.renameSync(path.join(dir, from), path.join(logDir, to)); } catch {}
+  }
   const append = (line) => {
-    try {
-      if (size > 5 * 1024 * 1024) { fs.renameSync(detailFile, path.join(dir, 'detail.old.log')); size = 0; }
-      fs.appendFileSync(detailFile, line);
-      size += Buffer.byteLength(line);
-    } catch {}   // a log that cannot be written must never stop the bot
+    try { fs.mkdirSync(logDir, { recursive: true }); fs.appendFileSync(detailFile(), line); } catch {}   // a log that cannot be written must never stop the bot
   };
   const accounts = read('accounts', { list: [] }).list.map(normalizeAccount).filter(Boolean);
   if (!accounts.length) {   // upgrade from the old single-account file
@@ -63,7 +65,8 @@ function openStore(dir) {
   }
   const store = {
     dir,
-    detailFile,
+    get detailFile() { return detailFile(); },
+    logDir,
     accounts,
     /** Lines with the same key in a row are shown once on the page, with a count. */
     detail(type, text, key) {
