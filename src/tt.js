@@ -2,6 +2,7 @@
 // TodayTix client for one account (the same calls its Android app makes).
 const crypto = require('node:crypto');
 const { HoldError } = require('./engine');
+const requests = require('./requests');
 const { span } = require('./span');
 
 const API = 'https://api.todaytix.com';
@@ -68,9 +69,11 @@ function createClient({ store, account = () => store.account, fetch = globalThis
       let json = null;
       try { json = text ? JSON.parse(text) : null; } catch {}
       const answer = { status: r.status, text, json, proxy: r.proxy || null };
+      requests.add(options.method || 'GET', new URL(url).pathname, r.status);
       trace('net', `${what} → ${r.status} in ${span(Date.now() - began)}${r.status >= 300 ? ': ' + messageOf(answer) : ''}`);
       return answer;
     } catch (e) {
+      requests.add(options.method || 'GET', new URL(url).pathname, null);
       trace('error', `${what} → no answer after ${span(Date.now() - began)}: ${e.message}`);
       throw new HoldError('net', 'Cannot reach TodayTix: ' + e.message);
     }

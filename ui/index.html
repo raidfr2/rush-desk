@@ -193,14 +193,15 @@ async function refreshOnce() {
   for (const h of hs) if (!seenHolds.has(h.holdId) && S.settings.sound) beep();
   seenHolds = new Set(hs.map((h) => h.holdId));
   if (loginUi && S.login) loginUi.job.update(`Logging in ${S.login.done}/${S.login.total}`, `${S.login.ok} added${S.login.running ? `, ${S.login.running} in progress right now` : ''}. Asking for each code and reading it from the mailbox.`);
-  if (tab === 'proxies') proxyTestDraw();
+  if (tab === 'proxies') { proxyTestDraw(); proxyUsageDraw(); }
   header(); holdCard();
   if (tab === 'log') logView();
+  if (tab === 'requests') requestsDraw();
   if (tab === 'counter' && counterAt && Date.now() - counterAt > 30e3) counterLoad();
   if (tab === 'detail') { nextLine(); if (!paused) await detailLines(); }
 }
 function header() {
-  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['lottery', 'Lottery'], ['counter', 'Counter'], ['gift', 'Gift cards'], ['accounts', 'Accounts' + ((S.accounts || []).length ? ` (${S.accounts.length})` : '')]];
+  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['lottery', 'Lottery'], ['counter', 'Counter'], ['requests', 'Requests'], ['gift', 'Gift cards'], ['accounts', 'Accounts' + ((S.accounts || []).length ? ` (${S.accounts.length})` : '')]];
   render($('#nav'), tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join(''));
   render($('#headline'), esc(S.headline));
   const up = S.update && S.update.ready ? `<span class="mut">Version ${esc(S.update.latest)} is installed.</span> <button data-a="restart" class="pri">Restart to use it</button> ` : '';
@@ -215,7 +216,7 @@ function holdCard() {
 function tickCounts() { document.querySelectorAll('#hold .count').forEach((el) => { el.textContent = left(Number(el.dataset.expires) - Date.now() - skew); }); }
 
 function go(next) { tab = next; draw(); header(); }
-function draw() { drawn++; lastHtml.delete($('#main')); ({ plan: planView, shows: showsView, tickets: ticketsView, settings: settingsView, log: logView, detail: detailView, accounts: accountsView, proxies: proxiesView, gift: giftView, lottery: lotteryView, counter: counterView })[tab](); }
+function draw() { drawn++; lastHtml.delete($('#main')); ({ plan: planView, shows: showsView, tickets: ticketsView, settings: settingsView, log: logView, detail: detailView, accounts: accountsView, proxies: proxiesView, gift: giftView, lottery: lotteryView, counter: counterView, requests: requestsView })[tab](); }
 
 async function windowsOf(id) {
   if (!winCache[id] || Date.now() - winCache[id].at > 60e3) winCache[id] = { at: Date.now(), list: (await api('windows?showId=' + encodeURIComponent(id))).windows };
@@ -233,8 +234,9 @@ async function planView() {
     const times = [...new Set([...list.map((w) => w.time), ...Object.keys(show.cells).filter((k) => k !== 'any')])].sort();
     const select = (t) => `<select data-cell="${id}" data-time="${esc(t)}" data-name="${esc(show.name)}">${choices.map(([v, l]) => `<option value="${v}" ${String(show.cells[t] ?? '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
     const carts = `<label class="mut">Carts <select data-carts="${id}" title="How many holds (carts) to place for this show each day, per account">${[['', 'No limit'], ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4']].map(([v, l]) => `<option value="${v}" ${String(show.carts || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
+    const multi = `<label class="mut">Priority <select data-multiplier="${id}" title="Requests per needed cart for this show. A higher number also gets the free accounts first.">${[['', `From Settings (×${Math.max(1, S.settings.cartMultiplier || 1)})`], ...[1, 2, 3, 4, 5, 6, 8, 10].map((n) => [String(n), '×' + n])].map(([v, l]) => `<option value="${v}" ${String(show.multiplier || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
     const cartSel = (t) => `<select data-cart-time="${id}" data-time="${esc(t)}" title="Most carts for this time, all accounts together">${[['', 'No limit'], ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4']].map(([v, l]) => `<option value="${v}" ${String((show.cartTimes || {})[t] || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-    return `<div class="card"><div class="row"><span class="row" style="justify-content:flex-start;gap:4px">${starBtn(id)}<b>${esc(show.name)}</b></span><div class="row">${carts}<button data-a="remove" data-id="${id}">Remove</button></div></div>
+    return `<div class="card"><div class="row"><span class="row" style="justify-content:flex-start;gap:4px">${starBtn(id)}<b>${esc(show.name)}</b></span><div class="row">${multi}${carts}<button data-a="remove" data-id="${id}">Remove</button></div></div>
       <div class="mut">${esc(S.shows?.[id] || err || '')}</div><div class="scroll"><table><tr><th>Any time</th>${times.map((t) => `<th>${esc(t.slice(0, 5))}</th>`).join('')}</tr><tr><td>${select('any')}</td>${times.map((t) => `<td>${select(t)}</td>`).join('')}</tr><tr><td class="mut">Carts at time</td>${times.map((t) => `<td>${cartSel(t)}</td>`).join('')}</tr></table></div></div>`;
   }));
   if (mine !== drawn || tab !== 'plan') return;
@@ -277,7 +279,7 @@ function counterRender() {
   const days = c.history.map((d) => ({ d, r: counterRows(d.shows) })).filter((x) => x.r.list.length);
   $('#main').innerHTML = `<div class="row"><h2>Ticket counter</h2><div class="row"><label class="mut"><input type="checkbox" id="counter-only" ${counterOnly ? 'checked' : ''}> Starred only</label>
       <label class="switch"><input type="checkbox" id="counter-on" ${c.enabled ? 'checked' : ''}><span class="track"></span><span class="state">${c.enabled ? 'Counting' : 'Paused'}</span></label>
-      <select id="counter-int" title="How often the shows are looked at">${[1, 2, 5, 10, 15, 30].map((m) => `<option value="${m}" ${c.intervalMin === m ? 'selected' : ''}>every ${m} min</option>`).join('')}</select>
+      <span class="mut" title="Counts as rush opens in the show city, and once at start if an opening was missed">${c.enabled ? 'Next count ' + new Date(c.nextScan).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : ''}</span>
       <button data-a="counterscan">Count now</button></div></div>
     <p class="mut">Rush tickets that dropped, counted from the biggest stock seen on each window, on the day the window opens. Lottery shows are counted as windows. ${c.lastScan ? 'Last look: ' + new Date(c.lastScan).toLocaleTimeString() : 'Not looked yet.'}${c.lastError ? ' · <span class="bad">' + esc(c.lastError) + '</span>' : ''} This PC only.</p>
     <div class="card"><div class="row"><div><div class="mut">Today · ${esc(dayName(c.today.day))}</div><div class="count">${t.tickets} <span class="mut" style="font:14px system-ui">tickets dropped</span></div></div>
@@ -366,18 +368,20 @@ function fillDefaults() {
   toast('Defaults filled in — press Save changes to apply');
 }
 
-/** Tickets the accounts already own, fetched from TodayTix when the tab opens or on Check now. */
-let myOrders = null;
+/** Tickets the accounts already own, fetched from TodayTix only when you press Check now. */
+let myOrders = null, checkingOrders = false, ordersJob = null;   // only the Check now button asks TodayTix
 const openTickets = new Set();            // upcoming orders whose ticket codes are unfolded
-const ticketsHead = () => `<div class="row"><h2>My shows</h2><div class="actions"><button data-a="orders" ${myOrders === null ? 'disabled' : ''}>Check now</button></div></div>
+const ticketsHead = () => `<div class="row"><h2>My shows</h2><div class="actions"><button data-a="orders" ${checkingOrders ? 'disabled' : ''}>Check now</button></div></div>
   <p class="mut">Tickets your logged-in accounts already own, read from TodayTix. Nothing here is bought or changed.</p>`;
 async function ticketsView() {
   const mine = drawn;
+  if (myOrders === null && !checkingOrders) { $('#main').innerHTML = ticketsHead() + '<div class="card mut">Press <b>Check now</b> to read the tickets your accounts own. Nothing is asked from TodayTix until you do.</div>'; return; }
   if (myOrders === null) {
     $('#main').innerHTML = ticketsHead() + '<div class="card mut" id="ordprog">Checking TodayTix…</div>';
     // List what has been found while the check runs, instead of waiting for the last account.
     let finished = false, shown = -1;
-    const full = api('orders').then((r) => { finished = true; return r; }, (e) => { finished = true; throw e; });
+    const full = ordersJob ||= api('orders').then((r) => { ordersJob = null; return r; }, (e) => { ordersJob = null; throw e; });
+    full.then(() => { finished = true; }, () => { finished = true; });   // a redraw while checking joins the same check, it does not start another
     full.catch(() => {});
     const poll = async () => {
       while (!finished && mine === drawn && tab === 'tickets') {
@@ -392,8 +396,8 @@ async function ticketsView() {
       }
     };
     poll();
-    try { myOrders = await full; }
-    catch (e) { if (mine === drawn && tab === 'tickets') $('#main').innerHTML = ticketsHead() + `<div class="card bad">${esc(e.message)}</div>`; return; }
+    try { myOrders = await full; checkingOrders = false; }
+    catch (e) { checkingOrders = false; if (mine === drawn && tab === 'tickets') $('#main').innerHTML = ticketsHead() + `<div class="card bad">${esc(e.message)}</div>`; return; }
     if (mine !== drawn || tab !== 'tickets') return;
   }
   renderTickets();
@@ -491,6 +495,18 @@ function logView() {
   render($('#main'), '<h2>Log</h2>' + (S.log.map((e) => `<div class="row" style="justify-content:flex-start;padding:6px 0;border-bottom:1px solid var(--line)"><span class="mut">${new Date(e.at).toLocaleTimeString()}</span><span class="${e.type === 'hold' ? 'ok' : e.type === 'fail' || e.type === 'error' ? 'bad' : ''}">${esc(e.text)}</span></div>`).join('') || '<div class="card mut">Nothing yet.</div>') +
     (Object.keys(S.shows || {}).length ? '<h3>Now</h3>' + Object.entries(S.shows).map(([id, t]) => `<div>${esc(S.plan.shows[id]?.name || id)}: <span class="mut">${esc(t)}</span></div>`).join('') : ''));
 }
+function requestsView() { $('#main').innerHTML = '<h2>Requests sent to TodayTix</h2><div id="reqs"><div class="card mut">Loading…</div></div>'; requestsDraw(); }
+async function requestsDraw() {
+  const r = await api('requests').catch(() => null), el = $('#reqs'); if (!r || !el) return;
+  const cols = [['total', 'All'], ['holds', 'Holds'], ['orders', 'Orders'], ['showtimes', 'Showtimes'], ['login', 'Login'], ['other', 'Other'], ['limited', 'Too many (429)'], ['failed', 'No answer']];
+  const cells = (d) => cols.map(([k]) => `<td style="text-align:right;padding:4px 8px">${(d[k] || 0).toLocaleString()}</td>`).join('');
+  render(el, `${r.counting ? '<p class="mut">Still counting the old logs…</p>' : ''}
+    <div class="card"><div style="font-size:22px"><b>${r.today.total.toLocaleString()}</b> <span class="mut" style="font-size:13px">today</span> · <b>${r.total.total.toLocaleString()}</b> <span class="mut" style="font-size:13px">in total</span></div></div>
+    <div class="card" style="margin-top:14px;overflow-x:auto"><table style="width:100%;border-collapse:collapse">
+      <tr><th style="text-align:left;padding:4px 8px">Day</th>${cols.map(([, l]) => `<th style="text-align:right;padding:4px 8px">${l}</th>`).join('')}</tr>
+      ${r.days.map((d) => `<tr><td style="padding:4px 8px">${esc(d.day)}</td>${cells(d)}</tr>`).join('')}
+      <tr><td style="padding:4px 8px"><b>Total</b></td>${cells(r.total)}</tr></table></div>`);
+}
 function detailView() {
   paused = false;
   $('#main').innerHTML = '<div class="row"><h2>Detailed log</h2><button data-a="pause">Pause</button></div><div class="card" id="next"></div><p class="mut" id="dfile"></p><div id="dlist"></div>';
@@ -518,6 +534,7 @@ function accountsView() {
     <div><b>${esc(a.name || a.email)}</b><div class="mut">${esc(a.email)}${a.active ? '' : ' · inactive'}</div></div>
     <div class="row">
       <label class="switch"><input type="checkbox" data-a="active" data-id="${esc(a.id)}" ${a.active ? 'checked' : ''}><span class="track"></span><span class="state">${a.active ? 'Active' : 'Inactive'}</span></label>
+      <button data-a="loginpage" data-id="${esc(a.id)}" title="Open Chrome signed in as this account">Login page</button>
       <button class="ghost" data-a="removeacc" data-id="${esc(a.id)}">Remove</button>
     </div></div>`).join('');
   const nActive = list.filter((a) => a.active).length;
@@ -556,10 +573,20 @@ function proxiesView() {
   $('#main').innerHTML = `<div class="page-head"><div><h2>Proxies</h2><p class="mut">One proxy per line. Every request is sent through a random one; when a hold lands, its checkout opens in Firefox through that same proxy. Supported: <b>http://</b>, <b>https://</b> and <b>socks5://</b>, optionally with <b>user:pass@</b>. Lines that don't parse are ignored. Empty list = no proxy.</p></div></div>
     <form id="proxyform" class="card"><textarea name="proxies" rows="10" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace;font-size:12.5px">${esc(list.join('\n'))}</textarea>
     <div class="row" style="margin-top:10px"><span class="mut">${list.length} proxy${list.length === 1 ? '' : 'ies'} saved</span><span><button type="button" data-a="proxytest">Test proxies</button> <button class="pri">Save proxies</button></span></div></form>
+    <div class="card" id="pxusage" style="margin-top:14px"></div>
     <div id="proxyresult"></div>
     <div class="card" style="margin-top:14px"><b>Open Firefox through a proxy</b> <p class="mut" style="margin:6px 0">Firefox opens TodayTix through the proxy you pick. Nothing is signed in. The bot's Firefox is closed first, so save anything open in it.</p>
     <div class="row"><span><select id="pxpick"><option value="random">Random saved proxy</option>${list.map((p, i) => `<option value="${i}">${esc(maskProxy(p))}</option>`).join('')}</select></span><button type="button" data-a="proxyopen" ${list.length ? '' : 'disabled'}>Open Firefox</button></div></div>`;
-  proxyTestDraw();
+  proxyTestDraw(); proxyUsageDraw();
+}
+const bytesText = (n) => { n = Number(n) || 0; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return (i === 0 ? n : n.toFixed(n >= 100 ? 0 : n >= 10 ? 1 : 2)) + ' ' + u[i]; };
+function proxyUsageDraw() {
+  const el = $('#pxusage'), u = S.proxyUsage; if (!el || !u) return;
+  const rows = Object.entries(u.by || {}).sort((a, b) => (b[1].sent + b[1].received) - (a[1].sent + a[1].received)).slice(0, 8);
+  render(el, `<div class="row"><b>Data used through proxies</b><button type="button" data-a="proxyusagereset">Reset counter</button></div>
+    <div style="font-size:22px;margin:6px 0"><b>${bytesText(u.sent + u.received)}</b> <span class="mut" style="font-size:13px">in total · ${bytesText(u.received)} down · ${bytesText(u.sent)} up · ${(u.requests || 0).toLocaleString()} requests · since ${new Date(u.since).toLocaleString()}</span></div>
+    ${rows.length ? `<div class="mut" style="font-size:12.5px">Most used: ${rows.map(([k, v]) => `${esc(k)} ${bytesText(v.sent + v.received)}`).join(' · ')}</div>` : ''}
+    <p class="mut" style="margin:6px 0 0;font-size:12px">Counted on the proxy connections the bot opens (what the proxy bills). A browser window that talks to a proxy without a login is not counted.</p>`);
 }
 // Shows a proxy without its login: host:port only.
 const maskProxy = (p) => { const colon = /^([^\s:@/]+):(\d{1,5}):/.exec(p); if (colon) return `${colon[1]}:${colon[2]}`; return p.replace(/^[a-z0-9+.-]+:\/\//i, '').replace(/^[^@]*@/, '').replace(/\/.*$/, ''); };
@@ -618,7 +645,8 @@ document.addEventListener('click', (e) => {
   if (a === 'counterday') { counterOpen.has(id) ? counterOpen.delete(id) : counterOpen.add(id); return counterRender(); }
   if (a === 'add') return act(async () => { await api('plan/cell', { showId: id, name: findShow(id).name, time: 'any', value: 2 }); S = await api('state'); await showTimes(id); toast('Added to the plan'); });
   if (a === 'hold') return act(async () => { b.disabled = true; try { await api('hold/now', { showId: id, name: findShow(id).name, showtimeId: b.dataset.w, want: $('#n-' + CSS.escape(b.dataset.w)).value }); toast('Hold placed'); } finally { b.disabled = false; } });
-  if (a === 'orders') return act(async () => { myOrders = null; draw(); });
+  if (a === 'proxyusagereset') return act(async () => { await api('proxies/usage/reset', {}); S = await api('state'); proxyUsageDraw(); });
+  if (a === 'orders') return act(async () => { if (checkingOrders) return; myOrders = null; checkingOrders = true; draw(); });
   if (a === 'share') return jobRun('Publishing ticket link', 'This takes about 30 seconds: the page is uploaded to Firebase.', () => api('ticket/share', { id }), (r) => (r.opened > 1 ? `Opened ${r.opened} ticket links` : 'Opened the ticket link'));
   if (a === 'pdf') return jobRun('Making PDF', 'The PDF opens in your browser and is saved to your PDF folder when it is ready.', () => api('ticket/pdf', { id }), (r) => `${r.opened > 1 ? `${r.opened} PDFs` : 'PDF'} saved to ${r.saved || 'your PDF folder'}`);
   if (a === 'proxytest') return act(async () => { const f = $('#proxyform'); await api('proxies', { list: f.elements.proxies.value.split(/\r?\n/) }); proxyRes = null; proxyResFor = ''; await api('proxies/test', {}); S = await api('state'); proxiesView(); });
@@ -627,6 +655,7 @@ document.addEventListener('click', (e) => {
   if (a === 'qr') { openTickets.has(id) ? openTickets.delete(id) : openTickets.add(id); return renderTickets(); }
   if (a === 'google') return act(async () => { await api('browser/google', {}); toast('Firefox is opening'); });
   if (a === 'again') { loginStep = 1; loginRows = []; return draw(); }
+  if (a === 'loginpage') return jobRun('Opening Chrome', 'Signing in as this account. If Chrome is not installed yet it is installed first, which takes a few minutes.', () => api('accounts/open', { id }), (r) => (r.installed ? 'Chrome installed and opened' : 'Chrome opened'));
   if (a === 'removeacc') return act(async () => { await api('accounts/remove', { id }); S = await api('state'); draw(); toast('Account removed'); });
   if (a === 'logout') { if (!confirm('Remove every account? Each one would have to be logged in again to be used.')) return; return act(async () => { await api('logout', {}); loginStep = 1; showCache = {}; S = await api('state'); draw(); }); }
   if (a === 'inboxsave') return act(async () => { await api('inbox', { key: $('#inboxkey').value, templateId: $('#inboxtpl').value }); S = await api('state'); draw(); toast('AYCD key saved'); });
@@ -642,13 +671,14 @@ document.addEventListener('change', (e) => {
   clickedBtn = null;
   if (e.target.id === 'counter-only') { counterOnly = e.target.checked; return counterRender(); }
   if (e.target.id === 'counter-on') return act(async () => { counter = await api('counter/settings', { enabled: e.target.checked }); counterRender(); });
-  if (e.target.id === 'counter-int') return act(async () => { counter = await api('counter/settings', { intervalMin: Number(e.target.value) }); counterRender(); });
   if (e.target.id === 'city') { const city = e.target.value; return act(async () => { await api('settings', { city }); S = await api('state'); draw(); }); }
   const acc = e.target.closest('input[data-a="active"]');
   if (acc) { syncAccountSwitch(acc); return act(async () => { await api('accounts/toggle', { id: acc.dataset.id, active: acc.checked }); S = await api('state'); draw(); }); }
   if (e.target.closest('#form')) { if (e.target.type === 'checkbox') syncSwitch(e.target); markDirty(true); }
   const k = e.target.closest('[data-carts]');
   if (k) return act(async () => { await api('plan/carts', { showId: k.dataset.carts, carts: k.value }); S = await api('state'); toast('Saved'); });
+  const mu = e.target.closest('[data-multiplier]');
+  if (mu) return act(async () => { await api('plan/multiplier', { showId: mu.dataset.multiplier, multiplier: mu.value }); S = await api('state'); toast('Saved'); });
   const ct = e.target.closest('[data-cart-time]');
   if (ct) return act(async () => { await api('plan/cart-time', { showId: ct.dataset.cartTime, time: ct.dataset.time, carts: ct.value }); S = await api('state'); toast('Saved'); });
   const c = e.target.closest('[data-cell]');
@@ -714,7 +744,10 @@ setInterval(() => { if (tab === 'detail') nextLine(); }, 100);
 const pageId = Math.random().toString(36).slice(2, 12);
 const pageMsg = (state) => fetch('/api/page', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: pageId, state }) }).catch(() => {});
 pageMsg('open'); setInterval(() => pageMsg('open'), 5000);
-addEventListener('pagehide', () => pageMsg('closing'));
+// Two ways to say goodbye, because a closing window may drop either one.
+const sayBye = () => { pageMsg('closing'); try { navigator.sendBeacon('/api/page', new Blob([JSON.stringify({ id: pageId, state: 'closing' })], { type: 'application/json' })); } catch {} };
+addEventListener('pagehide', sayBye);
+addEventListener('beforeunload', sayBye);
 addEventListener('pageshow', () => pageMsg('open'));
 setInterval(tickCounts, 250);
 refresh().then(() => { if (!S.loggedIn) tab = 'accounts'; header(); draw(); });

@@ -1,11 +1,12 @@
 'use strict';
-// Checkout always opens in ONE Firefox profile: sign into Google there once and Google Pay is available.
-// Before each checkout the TodayTix login cookie is written into that profile (its Firefox must be closed for that).
+// Checkout opens in a NEW Firefox profile each time, holding only that account's TodayTix login cookie.
+// (The one saved profile is still used for signing into Google and for checking a proxy.)
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, execFile } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { firefoxProxyPrefs, firefoxProxyFor, randomProxy } = require('./proxy');
+const { openChrome, findChrome, installChrome } = require('./chrome');
 
 /** Write the Firefox proxy prefs for a hold's proxy (or direct when none) into the profile's user.js. */
 async function writeFirefoxProxy(profileDir, proxy) {
@@ -50,9 +51,12 @@ async function closeProfile(profileDir) {
   await powershell(script, { RD_PROFILE: profileDir });
 }
 
+/** TodayTix's page only reads the login cookie when the address says it is opened from the app (inApp=true). */
+const withInApp = (url) => { try { const u = new URL(url); u.searchParams.set('inApp', 'true'); return u.toString(); } catch { return url; } };
+
 const launchDetached = (exe, args) => spawn(exe, args, { detached: true, stdio: 'ignore' }).unref();
 
-function createCheckout({ settings, defaultProfile, authCookie, proxies = () => [], close = closeProfile, launch = launchDetached }) {
+function createCheckout({ settings, defaultProfile, authCookie, proxies = () => [], close = closeProfile, launch = launchDetached, chrome = openChrome, find = findChrome, install = installChrome, fixPath = () => {} }) {
   const profile = () => settings().profileDir || defaultProfile;
   const firefox = () => {
     const p = settings().firefoxPath;
@@ -68,29 +72,69 @@ function createCheckout({ settings, defaultProfile, authCookie, proxies = () => 
     await new Promise((r) => setTimeout(r, 1500));
     await close(dir);
   }
+  /**
+   * A brand-new Firefox profile for one account: nothing stored from any earlier account, only that account's login
+   * cookie. Made by copying a clean template (created once), so it is quick. Old ones are deleted after a few hours.
+   */
+  async function freshProfile(exe, cookie, proxy) {
+    const base = path.dirname(defaultProfile), template = path.join(base, 'firefox-template');
+    await prepare(exe, template);
+    await close(template);
+    const dir = path.join(base, 'firefox-session-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
+    fs.cpSync(template, dir, { recursive: true, filter: (f) => !/(^|[\\/])(parent\.lock|lock|\.parentlock)$/.test(f) });
+    try {
+      for (const n of fs.readdirSync(base)) {
+        const m = /^firefox-session-(\d+)-/.exec(n);
+        if (m && Date.now() - Number(m[1]) > 6 * 3600e3) { try { fs.rmSync(path.join(base, n), { recursive: true, force: true }); } catch {} }
+      }
+    } catch {}
+    writeLoginCookie(dir, cookie);
+    await writeFirefoxProxy(dir, proxy);
+    return dir;
+  }
+  let installing = null;
+  /** Chrome's path: installs Chrome when there is none, and saves the right path when the saved one is wrong. */
+  async function ensureChrome() {
+    let exe = find(settings().chromePath), installed = false;
+    if (!exe) {
+      installing ||= install().finally(() => { installing = null; });
+      await installing;
+      installed = true;
+      exe = find(settings().chromePath);
+      if (!exe) throw new Error('Chrome was not found. Set the path in Settings.');
+    }
+    if (exe !== settings().chromePath) fixPath(exe);
+    return { exe, installed };
+  }
+  /** A brand-new, empty Chrome profile signed in as one account. Old ones are deleted after a few hours. */
+  async function chromeAs(accountId, url, proxy) {
+    const { exe, installed } = await ensureChrome();
+    const cookie = await authCookie(accountId);
+    const base = path.dirname(defaultProfile);
+    const dir = path.join(base, 'chrome-session-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
+    try {
+      for (const n of fs.readdirSync(base)) {
+        const m = /^chrome-session-(\d+)-/.exec(n);
+        if (m && Date.now() - Number(m[1]) > 6 * 3600e3) { try { fs.rmSync(path.join(base, n), { recursive: true, force: true }); } catch {} }
+      }
+    } catch {}
+    await chrome({ exe, dir, cookie, url: withInApp(url), proxy: await firefoxProxyFor(proxy) });
+    return { installed };
+  }
   return {
     profile,
-    async open(hold) {
-      const exe = firefox();
-      const dir = profile();
-      const cookie = await authCookie(hold.accountId);
-      await close(dir);
-      await prepare(exe, dir);
-      writeLoginCookie(dir, cookie);
-      await writeFirefoxProxy(dir, hold.proxy || null);
-      launch(exe, ['-profile', dir, '-new-window', hold.url]);
-    },
+    ensureChrome,
+    /** Chrome, brand new and empty each time, signed in as the account that got the hold (nothing else is stored). */
+    async open(hold) { await chromeAs(hold.accountId, hold.url, hold.proxy || null); },
+    /** The Accounts tab's "Login page" button: Chrome signed in as that account. */
+    openAccountChrome: (accountId, url) => chromeAs(accountId, url, settings().giftRandomProxy ? randomProxy(proxies()) : null),
     /** Open TodayTix in the profile, signed in as one account, so you can make a basket yourself. */
     async openAccount(accountId, url) {
       const exe = firefox();
-      const dir = profile();
       const cookie = await authCookie(accountId);
-      await close(dir);
-      fs.mkdirSync(dir, { recursive: true });
-      writeLoginCookie(dir, cookie);
       // "Open signed-in Firefox with a random proxy" (Settings): one of the saved proxies, at random; off = direct.
-      await writeFirefoxProxy(dir, settings().giftRandomProxy ? randomProxy(proxies()) : null);
-      launch(exe, ['-profile', dir, '-new-window', url]);
+      const dir = await freshProfile(exe, cookie, settings().giftRandomProxy ? randomProxy(proxies()) : null);
+      launch(exe, ['-no-remote', '-profile', dir, '-new-window', withInApp(url)]);
     },
     /** Open TodayTix through one given proxy (nothing signed in), for checking a proxy by eye. */
     async visitWith(proxy, url) {

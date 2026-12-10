@@ -189,3 +189,30 @@ test('every show is asked at the same moment, none waits for another', async () 
   assert.equal(calls.hold.length, 2);
   assert.equal(new Set(calls.account).size, 2);   // two shows, two different accounts, no account used twice
 });
+test('"Hold now" picks a random free account, and moves on when one already took rush', async () => {
+  const accounts = [1, 2, 3, 4, 5].map((n) => ({ id: 'a' + n, email: n + '@b.c' }));
+  const used = new Set();
+  for (let i = 0; i < 40; i++) { const t = setup({ want: 1, accounts }); await t.engine.holdNow({ showId: 's1', name: 'Show', window: t.window, want: 1 }); used.add(t.calls.account[0]); }
+  assert.ok(used.size > 1, 'always the same account: ' + [...used]);
+  const t = setup({ want: 1, accounts, answers: ['terminal', 'terminal'] });
+  const hold = await t.engine.holdNow({ showId: 's1', name: 'Show', window: t.window, want: 1 });
+  assert.equal(t.calls.account.length, 3);                    // two accounts refused, the third landed
+  assert.equal(new Set(t.calls.account).size, 3);             // never the same account twice
+  assert.ok(hold.holdId);
+});
+test('a show with its own multiplier uses it instead of the one in Settings', async () => {
+  const accounts = [1, 2, 3, 4, 5].map((n) => ({ id: 'a' + n, email: n + '@b.c' }));
+  const t = setup({ want: 1, accounts, settings: { cartMultiplier: 2 } });
+  t.store.plan.shows.s1.multiplier = 4;
+  t.store.plan.shows.s1.cartTimes = { '19:00': 1 };   // without a limit every free account is asked sooner or later anyway
+  await t.engine.tick();
+  assert.equal(t.calls.hold.length, 4);
+  assert.equal(new Set(t.calls.account).size, 4);
+});
+test('with too few accounts for everything, the show with the higher multiplier gets them first', async () => {
+  const accounts = [{ id: 'a1', email: '1@b.c' }];
+  const t = setup({ want: 1, accounts });
+  t.store.plan.shows.s2 = { name: 'Favourite', cells: { '19:00': 1 }, multiplier: 3 };
+  await t.engine.tick();
+  assert.equal(t.store.state.holds.a1.name, 'Favourite');
+});

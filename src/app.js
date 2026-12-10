@@ -7,6 +7,8 @@ const { FIELDS, GROUPS, clean } = require('./settings');
 const { cleanCell, cleanCarts } = require('./plan');
 const { renderPdf } = require('./pdf');
 const { cleanList, parseProxy, probeProxy, randomProxy } = require('./proxy');
+const proxyUsage = require('./usage');
+const requests = require('./requests');
 const { appHeaders, API: TT_API } = require('./tt');
 const { randomName } = require('./names');
 
@@ -185,7 +187,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     'GET /api/state': () => ({
       loggedIn: client.loggedIn(), accounts: client.accounts(),
       plan: store.plan, settings: store.settings, fields: FIELDS, groups: GROUPS, holds: liveHolds(), done: store.state.done, fails: store.state.fails,
-      ...engine.state(), profile: checkout.profile(), log: store.logs().slice(0, 80), now: Date.now(), stars: store.stars.ids, proxies: store.proxies,
+      ...engine.state(), profile: checkout.profile(), log: store.logs().slice(0, 80), now: Date.now(), stars: store.stars.ids, proxies: store.proxies, proxyUsage: proxyUsage.snapshot(),
       orders: client.ordersProgress ? client.ordersProgress() : null, login: loginJob ? { ...loginJob } : null, proxyTest: proxyTestView(false), inbox: inbox ? inbox.status() : null, sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
     }),
     'GET /api/shows': async (_b, q) => ({ shows: await client.shows(q.get('city') || store.settings.city) }),
@@ -203,7 +205,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     },
     'GET /api/counter': () => { if (!counter) throw new Error('Counter is off'); return counter.snapshot(); },
     'POST /api/counter/scan': async () => { if (!counter) throw new Error('Counter is off'); await counter.scan(); return counter.snapshot(); },
-    'POST /api/counter/settings': (b) => { if (!counter) throw new Error('Counter is off'); counter.set({ enabled: b.enabled, intervalMin: b.intervalMin }); return counter.snapshot(); },
+    'POST /api/counter/settings': (b) => { if (!counter) throw new Error('Counter is off'); counter.set({ enabled: b.enabled }); return counter.snapshot(); },
     // One code per request, on one account's own basket. The page sends them one after another.
     // Make a basket by hand: Firefox opens TodayTix signed in as the chosen account; then the cart id is read from its history and Firefox closes.
     'POST /api/giftcards/open': async (b) => {
@@ -272,6 +274,10 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     'POST /api/inbox': async (b) => { if (!inbox) throw new Error('Not available'); await inbox.save(b); return inbox.status(); },
     'POST /api/inbox/clear': () => { if (inbox) inbox.clear(); return {}; },
     'POST /api/login/verify': async (b) => { await client.loginVerify(b.email, b.code); store.log('info', 'logged in'); changed(); return {}; },
+    'POST /api/accounts/open': async (b) => {
+      if (!client.accounts().some((a) => a.id === b.id)) throw new Error('That account is no longer here');
+      return checkout.openAccountChrome(b.id, 'https://www.todaytix.com/');
+    },
     'POST /api/accounts/toggle': (b) => { client.toggle(String(b.id), b.active !== false); changed(); return {}; },
     'POST /api/accounts/remove': (b) => {
       const id = String(b.id);
@@ -313,6 +319,14 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       changed();
       return {};
     },
+    'POST /api/plan/multiplier': (b) => {
+      const show = store.plan.shows[String(b.showId)];
+      if (!show) throw new Error('That show is not in the plan');
+      const n = Math.min(50, Math.floor(Number(b.multiplier) || 0));
+      if (n >= 1) show.multiplier = n; else delete show.multiplier;
+      changed();
+      return {};
+    },
     'POST /api/plan/reset': () => { store.state.done = {}; store.state.fails = {}; store.state.carts = {}; changed(); return {}; },
     'GET /api/proxies/test': () => proxyTestView(true) || { total: 0, done: 0, ok: 0, running: false, results: [] },
     // Opens Firefox through one saved proxy ("random" = any of them). Nothing is signed in.
@@ -344,6 +358,8 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       Promise.all(Array.from({ length: Math.min(10, lines.length) }, worker)).finally(() => { run.running = false; });
       return { started: true, total: list.length };
     },
+    'GET /api/requests': () => requests.snapshot(),
+    'POST /api/proxies/usage/reset': () => { proxyUsage.reset(); return proxyUsage.snapshot(); },
     'POST /api/proxies': (b) => { store.proxies = cleanList(Array.isArray(b.list) ? b.list : String(b.list || '').split(/\r?\n/)); changed(); return { proxies: store.proxies }; },
     'POST /api/settings': (b) => { store.settings = clean({ ...store.settings, ...b }); changed(); return store.settings; },
     'POST /api/hold/now': async (b) => {

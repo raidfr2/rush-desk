@@ -10,6 +10,8 @@ const { URL } = require('node:url');
 const SCHEMES = ['http', 'https', 'socks5', 'socks'];
 
 /** "host:port", "http://user:pass@host:port", "socks5://host:port" -> { scheme, host, port, username, password } or null. */
+const usage = require('./usage');
+
 function parseProxy(raw) {
   const s = String(raw || '').trim();
   if (!s) return null;
@@ -63,7 +65,8 @@ async function localForwarder(proxy) {
     const connectUpstream = () => {
       upstream = net.connect(proxy.port, proxy.host);
       upstream.on('error', dropAll);
-      upstream.on('close', () => client.destroy());
+      const u = upstream;
+      upstream.on('close', () => { usage.add(proxy, u.bytesWritten, u.bytesRead); client.destroy(); });
       client.on('close', () => upstream && upstream.destroy());
     };
     const onData = (d) => {
@@ -223,6 +226,7 @@ function fetchViaProxy(url, options = {}, proxy = null) {
     // CONNECT tunnel (http/https proxy) or SOCKS5 handshake, then the real request over the socket.
     const socket = net.connect(proxy.port, proxy.host);
     socket.on('error', (e) => { socket.destroy(); fail(e); });
+    socket.on('close', () => usage.add(proxy, socket.bytesWritten, socket.bytesRead, 1));
     abortOn(options.signal, () => socket.destroy(new Error('aborted')));
 
     // The open tunnel becomes the request's connection. A plain `createConnection` option is ignored

@@ -1,6 +1,7 @@
 'use strict';
 // Ticket counter: remembers every rush window (and lottery window) TodayTix lists, so the app can say how many
-// tickets dropped today and on every earlier day, show by show. It looks at the shows now and then (default every 5 minutes).
+// tickets dropped today and on every earlier day, show by show. It looks at the shows only as rush opens: at the show
+// city's usual opening time, and at any other opening time TodayTix lists. The PC's time zone makes no difference.
 //   - a rush window's tickets are the most seats ever seen on it (stock is visible before it opens, so this is the drop size);
 //     a window first seen already half sold counts what was left, so the number is "at least".
 //   - a lottery window has no seat count, so lottery drops are counted as windows.
@@ -10,12 +11,26 @@ const path = require('node:path');
 
 const KEEP_DAYS = 120;   // window-by-window records are kept this long; older days stay as totals
 
+// When rush usually opens, on the show city's own clock (09:00 New York = 15:00 in Algiers in winter).
+const OPENINGS = { 1: ['America/New_York', 9], 2: ['Europe/London', 10], 3: ['America/Chicago', 9] };
+const LEAD_MS = 60e3;     // look a minute before the opening, while every seat is still there
+const RETRY_MS = 5 * 60e3;
+
+const wallClock = (zone, ms) => Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' })
+  .formatToParts(ms).filter((p) => p.type !== 'literal').map((p) => [p.type, Number(p.value)]));
+/** The moment the city's clock shows `hour`:00, `days` days from its date at `ms`. */
+function cityTime(zone, hour, ms, days) {
+  const d = wallClock(zone, ms), guess = Date.UTC(d.year, d.month - 1, d.day + days, hour);
+  const seen = wallClock(zone, guess);
+  return guess - (Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute) - guess);
+}
+
 const pad = (n) => String(n).padStart(2, '0');
 const dayOf = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 
 function createCounter({ dir, client, settings, now = Date.now, trace = () => {}, workers = 4 }) {
   const file = path.join(dir, 'counter.json');
-  let st = { enabled: true, intervalMin: 5, windows: {}, archive: {}, scans: 0, lastScan: 0, lastError: '' };
+  let st = { enabled: true, windows: {}, archive: {}, scans: 0, lastScan: 0, lastCity: '', retryAt: 0, lastError: '' };
   try { st = { ...st, ...JSON.parse(fs.readFileSync(file, 'utf8')) }; } catch {}
   let scanning = null;
   const save = () => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file + '.tmp', JSON.stringify(st)); fs.renameSync(file + '.tmp', file); };
@@ -57,11 +72,20 @@ function createCounter({ dir, client, settings, now = Date.now, trace = () => {}
         }
         st.lastError = failed ? `${failed} show${failed === 1 ? '' : 's'} could not be read` : '';
         st.scans++;
-      } catch (e) { st.lastError = e.message; }
+        st.retryAt = 0;
+      } catch (e) { st.lastError = e.message; st.retryAt = now() + RETRY_MS; }
       st.lastScan = now();
+      st.lastCity = city;
       prune(); save();
     })().finally(() => { scanning = null; });
     return scanning;
+  }
+
+  /** Every moment a count is due around now: the usual opening of yesterday, today and tomorrow, and the listed openings. */
+  function moments(city) {
+    const [zone, hour] = OPENINGS[city] || OPENINGS[1];
+    const listed = Object.values(st.windows).filter((r) => r.kind === 'rush' && r.city === city && r.opensAt).map((r) => r.opensAt * 1000);
+    return [...[-1, 0, 1].map((d) => cityTime(zone, hour, now(), d)), ...listed].map((at) => at - LEAD_MS);
   }
 
   /** Everything the page needs: today, plus the days before it, each with its shows. */
@@ -82,18 +106,23 @@ function createCounter({ dir, client, settings, now = Date.now, trace = () => {}
     }).filter((d) => d.shows.length).sort((a, b) => b.day.localeCompare(a.day));
     const todayRow = out.find((d) => d.day === today) || { day: today, tickets: 0, windows: 0, lottery: 0, upcoming: 0, shows: [] };
     return {
-      enabled: st.enabled, intervalMin: st.intervalMin, scans: st.scans, lastScan: st.lastScan, lastError: st.lastError, scanning: Boolean(scanning),
+      enabled: st.enabled, nextScan: Math.min(...moments(city).filter((at) => at > t)), scans: st.scans, lastScan: st.lastScan, lastError: st.lastError, scanning: Boolean(scanning),
       today: todayRow, history: out.filter((d) => d.day !== today).slice(0, 90),
     };
   }
 
   return {
     scan, snapshot,
-    /** Called every minute or so: scans when it is on and the interval has passed. */
-    tick: async () => { if (st.enabled && now() - st.lastScan >= st.intervalMin * 60e3) await scan(); },
-    set({ enabled, intervalMin }) {
+    /** Called often: scans when it is on and an opening has come since the last look (also one missed while the app was closed). */
+    tick: async () => {
+      if (!st.enabled) return;
+      const city = String(settings().city), t = now();
+      const due = Math.max(...moments(city).filter((at) => at <= t));
+      const retry = st.retryAt && t >= st.retryAt;
+      if (retry || st.lastCity !== city || (!st.retryAt && st.lastScan < due)) await scan();
+    },
+    set({ enabled }) {
       if (enabled !== undefined) st.enabled = enabled === true;
-      if (intervalMin !== undefined) st.intervalMin = Math.min(120, Math.max(1, Math.round(Number(intervalMin)) || 5));
       save();
     },
   };

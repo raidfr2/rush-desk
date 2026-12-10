@@ -33,17 +33,57 @@ test('writes one TodayTix login cookie and leaves other cookies alone', () => {
   assert.equal(tt.isSecure, 1);
 });
 
-test('opening checkout closes the profile window, writes the login, then opens the link in that profile', async () => {
-  const dir = profile(), steps = [];
+test('opening checkout starts Chrome on a new empty profile for that account, and never touches the Firefox one', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-base-'));
+  const saved = path.join(base, 'firefox-profile');
+  fs.mkdirSync(saved);
+  const calls = [];
+  const co = createCheckout({ settings: () => ({ chromePath: process.execPath }), defaultProfile: saved, authCookie: async (id) => 'COOKIE-' + id,
+    close: async () => { throw new Error('must not close anything'); }, chrome: async (o) => calls.push(o) });
   const url = 'https://www.todaytix.com/checkout/basket?holdId=1';
-  const co = createCheckout({ settings: () => ({ firefoxPath: process.execPath, profileDir: dir }), defaultProfile: 'unused', authCookie: async () => 'COOKIE',
-    close: async (p) => steps.push(['close', p]), launch: (exe, args) => steps.push(['launch', args]) });
-  await co.open({ url });
-  assert.deepEqual(steps, [['close', dir], ['launch', ['-profile', dir, '-new-window', url]]]);
-  assert.equal(rows(dir)[0].value, 'COOKIE');
+  await co.open({ url, accountId: 'A' });
+  await co.open({ url, accountId: 'B' });
+  assert.deepEqual(calls.map((c) => c.cookie), ['COOKIE-A', 'COOKIE-B']);
+  assert.notEqual(calls[0].dir, calls[1].dir);
+  for (const c of calls) { assert.notEqual(c.dir, saved); assert.equal(c.url, url + '&inApp=true'); assert.equal(path.dirname(c.dir), base); }
 });
 
 test('says plainly when Firefox is not where the settings point', async () => {
   const co = createCheckout({ settings: () => ({ firefoxPath: 'Z:\\nope\\firefox.exe', profileDir: '' }), defaultProfile: profile(), authCookie: async () => 'c', close: async () => {}, launch: () => {} });
-  await assert.rejects(co.open({ url: 'x' }), /Firefox was not found/);
+  await assert.rejects(co.openAccount('a', 'x'), /Firefox was not found/);
+});
+
+const chromeSetup = (over = {}) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-base-'));
+  const calls = [], saved = [];
+  const co = createCheckout({ settings: () => ({ chromePath: 'Z:\\old\\chrome.exe', giftRandomProxy: false }), defaultProfile: path.join(base, 'firefox-profile'), authCookie: async (id) => 'COOKIE-' + id,
+    chrome: async (o) => calls.push(o), find: () => 'C:\\found\\chrome.exe', install: async () => { throw new Error('must not install'); }, fixPath: (p) => saved.push(p), ...over });
+  return { co, calls, saved, base };
+};
+
+test('the Login page button opens a new Chrome signed in as that account, and the wrong saved path is corrected', async () => {
+  const { co, calls, saved, base } = chromeSetup();
+  assert.deepEqual(await co.openAccountChrome('A', 'https://www.todaytix.com/'), { installed: false });
+  assert.equal(calls[0].exe, 'C:\\found\\chrome.exe');
+  assert.equal(calls[0].cookie, 'COOKIE-A');
+  assert.equal(calls[0].url, 'https://www.todaytix.com/?inApp=true');
+  assert.equal(calls[0].proxy, null);
+  assert.equal(path.dirname(calls[0].dir), base);
+  assert.deepEqual(saved, ['C:\\found\\chrome.exe']);
+});
+
+test('without Chrome it is installed once, even when two buttons are pressed together', async () => {
+  let there = false, installs = 0;
+  const { co, calls } = chromeSetup({ find: () => (there ? 'C:\\new\\chrome.exe' : null), install: async () => { installs++; await new Promise((r) => setTimeout(r, 20)); there = true; } });
+  const both = await Promise.all([co.openAccountChrome('A', 'https://www.todaytix.com/'), co.openAccountChrome('B', 'https://www.todaytix.com/')]);
+  assert.equal(installs, 1);
+  assert.deepEqual(both, [{ installed: true }, { installed: true }]);
+  assert.equal(calls.length, 2);
+});
+
+test('opening checkout installs a missing Chrome too', async () => {
+  let there = false;
+  const { co, calls } = chromeSetup({ find: () => (there ? 'C:\\new\\chrome.exe' : null), install: async () => { there = true; } });
+  await co.open({ url: 'https://www.todaytix.com/checkout/basket?holdId=1', accountId: 'A' });
+  assert.equal(calls[0].exe, 'C:\\new\\chrome.exe');
 });

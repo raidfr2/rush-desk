@@ -9,7 +9,7 @@ function setup(shows, windows, lottery = [], lotteryWins = {}) {
   let t = T0;
   const client = { shows: async () => shows, lottery: async () => lottery, windows: async (id) => windows[id] || [], lotteryAll: async (id) => lotteryWins[id] || [] };
   const c = createCounter({ dir, client, settings: () => ({ city: '1' }), now: () => t });
-  return { c, dir, at: (ms) => { t = ms; }, client };
+  return { c, dir, at: (ms) => { t = ms; }, set t(ms) { t = ms; }, get t() { return t; }, client };
 }
 const win = (id, opensMs, seats, extra = {}) => ({ showtimeId: id, date: dayOf(opensMs), time: '19:00:00', opensAt: sec(opensMs), closesAt: sec(opensMs + 36e5), price: 10, seats, ...extra });
 
@@ -65,13 +65,54 @@ test('old windows are folded into daily totals instead of being lost', async () 
   assert.equal(JSON.parse(fs.readFileSync(path.join(s.dir, 'counter.json'), 'utf8')).windows['rush:old'], undefined);
 });
 
-test('tick scans only when on and the interval has passed; settings are kept within bounds', async () => {
-  const { c, at, client } = setup([{ id: '1', name: 'Abba' }], {});
-  let n = 0; const shows = client.shows; client.shows = async () => { n++; return shows(); };
-  await c.tick(); assert.equal(n, 1);
-  at(T0 + 60e3); await c.tick(); assert.equal(n, 1);
-  at(T0 + 6 * 60e3); await c.tick(); assert.equal(n, 2);
-  c.set({ enabled: false }); at(T0 + 3600e3); await c.tick(); assert.equal(n, 2);
-  c.set({ intervalMin: 999 }); assert.equal(c.snapshot().intervalMin, 120);
-  c.set({ intervalMin: 0 }); assert.equal(c.snapshot().intervalMin, 5);
+// 10 December 2026: 09:00 in New York is 14:00 UTC, which is 15:00 in Algiers.
+const utc = (text) => Date.parse(`2026-12-${text}:00Z`);
+function ticking(windows = {}, city = '1') {
+  const s = setup([{ id: '1', name: 'Abba' }], windows);
+  let n = 0; const shows = s.client.shows; s.client.shows = async () => { n++; return shows(); };
+  const c = createCounter({ dir: s.dir, client: s.client, settings: () => ({ city }), now: () => s.t });
+  s.t = 0;
+  return { ...s, c, scans: () => n, go: async (when) => { s.t = utc(when); await c.tick(); return n; } };
+}
+
+test('it counts once a day, as rush opens in the show city, whatever the clock of the PC says', async () => {
+  const s = ticking();
+  assert.equal(await s.go('10T08:00'), 1);   // first start: catches up
+  assert.equal(await s.go('10T13:00'), 1);
+  assert.equal(await s.go('10T13:58'), 1);
+  assert.equal(await s.go('10T13:59'), 2);   // one minute before 09:00 New York
+  assert.equal(await s.go('10T20:00'), 2);
+  assert.equal(await s.go('11T13:59'), 3);
+});
+
+test('a show that opens at another time gets its own count then', async () => {
+  const s = ticking({ 1: [win('noon', utc('10T17:00'), 4)] });   // 12:00 New York
+  await s.go('10T14:00');
+  assert.equal(await s.go('10T16:00'), 1);
+  assert.equal(await s.go('10T16:59'), 2);
+});
+
+test('opened after rush already started, it counts at once, and only once', async () => {
+  const s = ticking();
+  await s.go('09T20:00');
+  assert.equal(await s.go('10T18:00'), 2);
+  assert.equal(await s.go('10T18:01'), 2);
+});
+
+test('a count that failed is tried again five minutes later, and nothing is counted while paused', async () => {
+  const s = ticking();
+  const good = s.client.shows; let down = true;
+  s.client.shows = async () => { if (down) { down = false; throw new Error('offline'); } return good(); };
+  await s.go('10T14:00');
+  assert.match(s.c.snapshot().lastError, /offline/);
+  assert.equal(await s.go('10T14:02'), 0);
+  assert.equal(await s.go('10T14:05'), 1);
+  s.c.set({ enabled: false });
+  assert.equal(await s.go('11T14:00'), 1);
+});
+
+test('the page is told when the next count is', async () => {
+  const s = ticking();
+  await s.go('10T14:00');
+  assert.equal(s.c.snapshot().nextScan, utc('11T13:59'));
 });

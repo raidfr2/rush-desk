@@ -8,7 +8,8 @@ const { openStore } = require('./store');
 const { createPool } = require('./pool');
 const { createEngine } = require('./engine');
 const { createCheckout } = require('./checkout');
-const { createApp, publishNewTickets } = require('./app');
+const { clean } = require('./settings');
+const { createApp } = require('./app');
 const { createPublisher } = require('./publish');
 const { proxyFetch } = require('./proxy');
 const { createSync } = require('./sync');
@@ -32,6 +33,12 @@ function openWindow() {
 }
 
 const store = openStore(dataDir);
+const proxyUsage = require('./usage');
+proxyUsage.persistTo(path.join(dataDir, 'proxy-usage.json'));
+process.on('exit', () => proxyUsage.flush());
+const requests = require('./requests');
+requests.open(dataDir);   // the first start counts the old logs in the background
+process.on('exit', () => requests.flush());
 const note = (text) => { try { fs.mkdirSync(path.join(dataDir, 'logs'), { recursive: true }); fs.appendFileSync(path.join(dataDir, 'logs', 'app.log'), `${new Date().toISOString()} ${text}\n`); } catch {} };
 process.on('uncaughtException', (e) => note('crash: ' + (e.stack || e.message)));
 process.on('unhandledRejection', (e) => note('rejected: ' + (e?.stack || e)));
@@ -40,7 +47,8 @@ const settings = () => store.settings;
 const trace = (type, text, key) => store.detail(type, text, key);
 const fetch = proxyFetch({ proxies: () => store.proxies, trace });
 const client = createPool({ store, settings, trace, fetch });
-const checkout = createCheckout({ settings, defaultProfile: path.join(dataDir, 'firefox-profile'), authCookie: (accountId) => client.authCookie(accountId), proxies: () => store.proxies });
+const checkout = createCheckout({ settings, defaultProfile: path.join(dataDir, 'firefox-profile'), authCookie: (accountId) => client.authCookie(accountId), proxies: () => store.proxies,
+  fixPath: (chromePath) => { store.settings = clean({ ...store.settings, chromePath }); store.save(); } });
 const engine = createEngine({ api: client, store, settings, checkout: (hold) => checkout.open(hold), log: (type, text) => store.log(type, text), trace });
 const ui = packed ? sea.getAsset('ui.html', 'utf8') : fs.readFileSync(path.join(root, 'ui', 'index.html'), 'utf8');
 const openUrl = (url) => spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
@@ -81,17 +89,14 @@ server.on('error', async (e) => {
   if (!tookOver || ++listenTries > 20) { note('port ' + PORT + ' is busy'); openWindow(); setTimeout(() => process.exit(0), 500); return; }   // not ours / will not close: just show it
   setTimeout(() => server.listen(PORT, '127.0.0.1'), 500);   // wait for the old copy to let go of the port
 });
-// New upcoming tickets get their public link by themselves: once at start, then every 10 minutes.
-const checkTickets = () => publishNewTickets({ client, publisher })
-  .then((n) => { if (n) note(`published ${n} new ticket page(s)`); }, (e) => note('auto publish: ' + e.message));
 server.listen(PORT, '127.0.0.1', () => {
   note('started on ' + URL_); engine.start(); openWindow();
-  checkTickets();
-  setInterval(checkTickets, 10 * 60e3).unref();
+  // Install Chrome if it is missing and correct a wrong saved path now, so a hold never has to wait for it.
+  checkout.ensureChrome().then((c) => { if (c.installed) note('Chrome was missing: installed at ' + c.exe); }, (e) => note('chrome: ' + e.message));
   const pull = () => sync.pull().then((changed) => { if (changed) { note('accounts updated from the cloud'); engine.forget(); engine.kick(); } });
   pull(); setInterval(pull, 5 * 60e3).unref();
   const count = () => counter.tick().catch((e) => note('counter: ' + e.message));
-  setTimeout(count, 20e3).unref(); setInterval(count, 60e3).unref();
+  setTimeout(count, 20e3).unref(); setInterval(count, 15e3).unref();
   const update = () => updater.check().then((s) => { if (s.error) note('update: ' + s.error); else if (s.ready) note('update ' + s.latest + ' installed, starts on next launch'); });
   setTimeout(update, 5e3).unref(); setInterval(update, 30 * 60e3).unref();
 });

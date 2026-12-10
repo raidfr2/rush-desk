@@ -135,6 +135,9 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
     }));
     let rateWhy = null, lastHold = null;
     const jobs = [];
+    // A show's own multiplier replaces the one in Settings. Shows with a higher one pick their accounts first.
+    const multiplierOf = (show) => Math.max(1, show.multiplier || s.cartMultiplier || 1);
+    reads.sort((a, b) => multiplierOf(b.show) - multiplierOf(a.show));
     for (const { showId, show, list, e } of reads) {
       if (e) {
         status[showId] = 'Cannot read showtimes: ' + e.message;
@@ -208,8 +211,8 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
           if (!ready.length) break;
           const timeCap = cleanCarts(show.cartTimes?.[win.time]);
           const needed = timeCap ? Math.max(1, timeCap - cartsAt(`${cartKey}|${win.time}`)) : 1;
-          const batch = ready.slice(0, Math.min(ready.length, needed * Math.max(1, s.cartMultiplier || 1)));
-          if (batch.length > 1) trace('try', `  ${needed} cart${needed === 1 ? '' : 's'} needed x ${Math.max(1, s.cartMultiplier || 1)}: asking on ${batch.length} accounts at the same time`);
+          const batch = ready.slice(0, Math.min(ready.length, needed * multiplierOf(show)));
+          if (batch.length > 1) trace('try', `  ${needed} cart${needed === 1 ? '' : 's'} needed x ${multiplierOf(show)}: asking on ${batch.length} accounts at the same time`);
           batch.forEach((a) => { tried.add(a.id); free.splice(free.indexOf(a), 1); });   // claimed now, so no other show or window picks the same account
           const results = await Promise.all(batch.map(one));
           const rate = results.find((r) => r.rate);
@@ -254,11 +257,29 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
     },
     holdNow: ({ showId, name, window: win, want, accountId }) => locked(async () => {
       const free = freeAccounts();
-      const a = accountId ? free.find((x) => x.id === accountId) : free[0];
-      if (!a) throw new HoldError('terminal', Object.keys(liveHolds()).length ? 'Every active account already has a hold. Pay one or press Finished first.' : 'Activate at least one account');
-      trace('try', `${name} ${win.date} ${win.time}: "Hold now" pressed${a.email ? ' on ' + a.email : ''}, want ${want}`);
-      try { return await landed(await attempt(showId, win, want, a.id), showId, name, win); }
-      catch (e) { trace('error', `${name} ${win.time}: ${e.message}. "Hold now" is not retried`); throw e; }
+      if (!free.length) throw new HoldError('terminal', Object.keys(liveHolds()).length ? 'Every active account already has a hold. Pay one or press Finished first.' : 'Activate at least one account');
+      // A named account is used as it is. Otherwise a RANDOM free account, one that has not already taken this performance
+      // first; when TodayTix says that account cannot take it (it already took rush), the next random one is tried.
+      let order;
+      if (accountId) { const a = free.find((x) => x.id === accountId); if (!a) throw new HoldError('terminal', 'That account is not free'); order = [a]; }
+      else {
+        const done = store.state.done || {};
+        const shuffled = free.map((a) => [Math.random(), a]).sort((x, y) => x[0] - y[0]).map((x) => x[1]);
+        order = [...shuffled.filter((a) => !done[a.id]?.[win.showtimeId]), ...shuffled.filter((a) => done[a.id]?.[win.showtimeId])].slice(0, 12);
+      }
+      let last = null;
+      for (const a of order) {
+        trace('try', `${name} ${win.date} ${win.time}: "Hold now" pressed${a.email ? ' on ' + a.email : ''}, want ${want}`);
+        try { return await landed(await attempt(showId, win, want, a.id), showId, name, win); }
+        catch (e) {
+          last = e;
+          trace('error', `${name} ${win.time}${a.email ? ' (' + a.email + ')' : ''}: ${e.message}`);
+          if (!['terminal', 'refused', 'seats'].includes(e.kind) || order.length === 1) break;   // rate limit or no connection: another account will not help
+          trace('info', '  trying another random account');
+        }
+      }
+      trace('error', `${name} ${win.time}: "Hold now" is not retried`);
+      throw last;
     }),
     forget: () => { cache.clear(); unlocked.clear(); noted.clear(); for (const k of Object.keys(status)) delete status[k]; },   // a rest in progress stays
     state: () => ({ headline, shows: { ...status }, next: upcoming }),
