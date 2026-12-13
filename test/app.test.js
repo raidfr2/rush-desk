@@ -1,7 +1,7 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), http = require('node:http');
 const { openStore } = require('../src/store');
-const fakePublisher = { publish: async (pages) => pages.map((p) => `https://pub.test/${p.key}/`) };
+const fakePublisher = { publish: async (pages) => pages.map((p) => `https://pub.test/${p.key}/`), has: () => false, url: (k) => `https://pub.test/${k}/` };
 const { createApp } = require('../src/app');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'rd-app-'));
@@ -145,7 +145,7 @@ test('the detailed log is served to the page', async () => {
 test('a ticket page shows its codes, and Share publishes it', async () => {
   const opened = [];
   const order = { id: '77', show: 'Show <b>x</b>', venue: 'Venue', seats: 2, section: 'Orch', row: 'A', seatNumbers: ['1', '2'], confirmation: 'C1', at: Date.parse('2026-12-04T20:30:00-05:00'), barcodes: [{ type: 'QR', image: 'https://img.ttix.io/prod/x.png' }] };
-  const client = { loggedIn: () => true, accounts: () => [], orders: async () => ({ orders: [order], errors: [] }) };
+  const client = { loggedIn: () => true, accounts: () => [], orders: async () => ({ orders: [order], errors: [] }), ordersSoFar: () => ({ orders: [order], running: false }) };
   const server = createApp({ store: openStore(tmp()), client, engine: { state: () => ({}) }, checkout: {}, ui: '', quit: () => {}, openUrl: (u) => opened.push(u), publisher: fakePublisher });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   server.unref();
@@ -172,7 +172,7 @@ test('a ticket page shows its codes, and Share publishes it', async () => {
 test('a multi-ticket order shares one link per ticket, each page showing one code', async () => {
   const opened = [];
   const order = { id: '88', show: 'Two', venue: 'V', seats: 2, section: 'Orch', row: 'A', seatNumbers: ['21', '22'], confirmation: 'C2', at: Date.parse('2026-12-04T20:30:00-05:00'), barcodes: [{ type: 'QR', image: 'https://img.ttix.io/prod/a.png' }, { type: 'QR', image: 'https://img.ttix.io/prod/b.png' }] };
-  const client = { loggedIn: () => true, accounts: () => [], orders: async () => ({ orders: [order], errors: [] }) };
+  const client = { loggedIn: () => true, accounts: () => [], orders: async () => ({ orders: [order], errors: [] }), ordersSoFar: () => ({ orders: [order], running: false }) };
   const server = createApp({ store: openStore(tmp()), client, engine: { state: () => ({}) }, checkout: {}, ui: '', quit: () => {}, openUrl: (u) => opened.push(u), publisher: fakePublisher });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   server.unref();
@@ -204,7 +204,7 @@ test('a PDF is saved into the PDF folder as well as opened', async () => {
   const rendered = [];
   const render = async (url) => { rendered.push(url); return Buffer.from('%PDF-1.4 fake'); };
   const order = { id: '99', show: 'Show', venue: 'V', seats: 2, section: 'Orch', row: 'A', seatNumbers: ['5', '6'], confirmation: 'C9', at: Date.parse('2026-12-04T20:30:00-05:00'), barcodes: [{ type: 'QR', image: 'https://img.ttix.io/prod/c.png' }, { type: 'QR', image: 'https://img.ttix.io/prod/d.png' }] };
-  const client = { loggedIn: () => true, accounts: () => [], orders: async () => ({ orders: [order], errors: [] }) };
+  const client = { loggedIn: () => true, accounts: () => [], orders: async () => ({ orders: [order], errors: [] }), ordersSoFar: () => ({ orders: [order], running: false }) };
   const server = createApp({ store: openStore(tmp()), client, engine: { state: () => ({}) }, checkout: {}, ui: '', quit: () => {}, publisher: fakePublisher, render, pdfSaveDir: saveDir });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   server.unref();

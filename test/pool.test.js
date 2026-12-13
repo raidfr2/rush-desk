@@ -130,3 +130,18 @@ test('several e-mails can wait for their codes at the same time, and each logs i
   assert.deepEqual(store.accounts.map((a) => a.email).sort(), ['one@x.com', 'two@x.com']);
   await assert.rejects(pool.loginVerify('one@x.com', '111111'), /Ask for the code/);
 });
+
+test('each account enters the lottery under its own name, with its own random phone number', async () => {
+  const bodies = [];
+  const net = async (url, o = {}) => {
+    if (String(url).includes('lotteryEntries')) bodies.push({ auth: o.headers && o.headers.Authorization, body: JSON.parse(o.body) });
+    return { status: 200, text: async () => '{}' };
+  };
+  const { pool } = setup([acc({ id: 'a', email: 'a@b.c', name: 'Ann Lee', customerId: 'c1' }), acc({ id: 'b', email: 'b@b.c', name: 'Bo Ray', customerId: 'c2' })], { fetch: net });
+  const results = await pool.enterLottery({ showtimeIds: ['1'], numSeats: 2, phone: '000', countryCode: '1', pickupName: 'Typed Name' }, undefined);
+  assert.equal(results.filter((r) => r.ok).length, 2);
+  const byName = Object.fromEntries(bodies.map((b) => [b.body.pickupName, b.body.phone]));
+  assert.deepEqual(Object.keys(byName).sort(), ['Ann Lee', 'Bo Ray']);
+  for (const phone of Object.values(byName)) assert.match(phone, /^[2-9]\d{2}[2-9]\d{2}\d{4}$/, phone);
+  assert.notEqual(bodies[0].body.phone, bodies[1].body.phone);
+});

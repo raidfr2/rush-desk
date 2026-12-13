@@ -251,3 +251,12 @@ test('a password that is too short is refused before anything is created', async
   await assert.rejects(client.loginRequest('new@x.com', { firstName: 'Sam', lastName: 'Lee', password: 'abc' }), /at least 8/);
   assert.equal(seen.some((s) => s.key === 'POST /api/v2/customers'), false);
 });
+
+test('gift card purchases are not listed among the tickets', async () => {
+  const { client } = setup({ 'GET /api/v2/orders': { json: { data: [
+    { id: 1, show: { name: 'Abba' }, showtime: { localDate: '2026-12-12', localTime: '19:00' }, showDatetime: '2026-12-12T19:00:00-05:00', numSeats: 2 },
+    { id: 2, show: { name: 'TodayTix Gift Card' }, showDatetime: '2026-12-12T19:00:00-05:00' },
+    { id: 3, orderType: 'x' },   // bought, but for no performance: a gift card or credit
+  ] } } });
+  assert.deepEqual((await client.orders()).map((o) => o.id), ['1']);
+});

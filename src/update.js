@@ -54,6 +54,7 @@ function createUpdater({ version, exePath, fetch = globalThis.fetch, repo = REPO
     finally { status.checking = false; }
     return status;
   }
-  return { check, status: () => ({ ...status }) };
+  // available: a newer version exists on GitHub (even while it is still downloading or after a failed download).
+  return { check, status: () => ({ ...status, available: newer(status.latest, version) }) };
 }
 module.exports = { createUpdater, newer, parse, REPO };

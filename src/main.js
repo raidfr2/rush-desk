@@ -47,7 +47,7 @@ const settings = () => store.settings;
 const trace = (type, text, key) => store.detail(type, text, key);
 const fetch = proxyFetch({ proxies: () => store.proxies, trace });
 const client = createPool({ store, settings, trace, fetch });
-const checkout = createCheckout({ settings, defaultProfile: path.join(dataDir, 'firefox-profile'), authCookie: (accountId) => client.authCookie(accountId), proxies: () => store.proxies,
+const checkout = createCheckout({ settings, dataDir, authCookie: (accountId, minLife) => client.authCookie(accountId, minLife), proxies: () => store.proxies,
   fixPath: (chromePath) => { store.settings = clean({ ...store.settings, chromePath }); store.save(); } });
 const engine = createEngine({ api: client, store, settings, checkout: (hold) => checkout.open(hold), log: (type, text) => store.log(type, text), trace });
 const ui = packed ? sea.getAsset('ui.html', 'utf8') : fs.readFileSync(path.join(root, 'ui', 'index.html'), 'utf8');
@@ -57,6 +57,7 @@ const publisher = createPublisher({ siteDir: process.env.RD_TICKET_SITE || 'E:\\
 const pdfProfileDir = path.join(dataDir, 'pdf-browser');
 // Every PDF made from a ticket is also saved here, in Documents, so it can be found without the browser.
 const pdfSaveDir = path.join(os.homedir(), 'Documents', 'Rush Desk PDFs');
+const exportDir = path.join(os.homedir(), 'Documents', 'Rush Desk Exports');
 // Accounts follow you between PCs through Firebase; new releases on GitHub replace the exe by themselves.
 const sync = createSync({ store });
 store.onSave = sync.touch;
@@ -70,7 +71,7 @@ const restart = () => {
   engine.stop(); setTimeout(() => process.exit(0), 200);
 };
 const counter = createCounter({ dir: dataDir, client, settings, trace });
-const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, pdfProfileDir, pdfSaveDir, sync, updater, restart, inbox: createInbox({ dir: dataDir, trace }), counter, pages: createPageWatch({ quit: () => { note('window closed: quitting'); engine.stop(); process.exit(0); }, timer: !process.env.RD_KEEPALIVE }) });
+const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, pdfProfileDir, pdfSaveDir, exportDir, trace, sync, updater, restart, inbox: createInbox({ dir: dataDir, trace }), counter, pages: createPageWatch({ quit: () => { note('window closed: quitting'); engine.stop(); process.exit(0); }, timer: !process.env.RD_KEEPALIVE }) });
 
 /** Another Rush Desk is running on this port: ask it to quit. False when the port belongs to something else. */
 async function closeRunningCopy() {
@@ -99,4 +100,8 @@ server.listen(PORT, '127.0.0.1', () => {
   setTimeout(count, 20e3).unref(); setInterval(count, 15e3).unref();
   const update = () => updater.check().then((s) => { if (s.error) note('update: ' + s.error); else if (s.ready) note('update ' + s.latest + ' installed, starts on next launch'); });
   setTimeout(update, 5e3).unref(); setInterval(update, 30 * 60e3).unref();
+  // Once, when Rush Desk starts: check the tickets the accounts already own, so My shows is ready and the log says what was found.
+  setTimeout(() => client.orders().then(
+    (r) => note(`my shows: ${r.orders.length} ticket order(s) found at start${r.errors && r.errors.length ? `, ${r.errors.length} account(s) could not be read` : ''}`),
+    (e) => note('my shows at start: ' + e.message)), 8e3).unref();
 });

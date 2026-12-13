@@ -71,3 +71,14 @@ test('a dev run (not packed) never updates', async () => {
   await createUpdater({ version: '1.0.0', exePath: s.exePath, fetch: s.fetch, packed: false }).check();
   assert.equal(s.calls.length, 0);
 });
+
+test('a newer release on GitHub is flagged as available, even before its download finishes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-upd-'));
+  const fetchStub = async () => ({ status: 200, ok: true, json: async () => ({ tag_name: 'v9.9.9', assets: [] }) });
+  const up = createUpdater({ version: '1.6.10', exePath: path.join(dir, 'RushDesk.exe'), fetch: fetchStub, packed: true });
+  assert.equal(up.status().available, false);
+  await up.check();
+  assert.equal(up.status().latest, '9.9.9');
+  assert.equal(up.status().available, true);
+  assert.match(up.status().error, /has no RushDesk.exe/);
+});

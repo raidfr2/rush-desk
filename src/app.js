@@ -6,6 +6,8 @@ const path = require('node:path');
 const { FIELDS, GROUPS, clean } = require('./settings');
 const { cleanCell, cleanCarts } = require('./plan');
 const { renderPdf } = require('./pdf');
+const { ordersCsv, ordersTsv } = require('./csv');
+const { exportDays, exportHtml, appendLog, readLog, ymd } = require('./export');
 const { cleanList, parseProxy, probeProxy, randomProxy } = require('./proxy');
 const proxyUsage = require('./usage');
 const requests = require('./requests');
@@ -15,6 +17,13 @@ const { randomName } = require('./names');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /** One order's ticket, shown in the look of TodayTix's own mobile pass. Only this PC serves it. */
+/** "row A seat 4": what a ticket's public link starts with. Each ticket takes its own seat from the order's seat list. */
+function ticketLabel(o, t = 0) {
+  const n = o.barcodes?.length || 0;
+  const seats = (o.seatNumbers || []).map(String);
+  const seat = seats.length === n ? seats[t] : seats[t] ?? seats[0];
+  return [o.row && 'row ' + o.row, seat && 'seat ' + seat].filter(Boolean).join(' ') || 'ticket ' + (t + 1);
+}
 function ticketPage(o, t = 0) {
   const fmtTime = (t) => { const m = /^(\d{1,2}):(\d{2})/.exec(String(t || '')); if (!m) return t || ''; const H = +m[1]; return `${H % 12 || 12}:${m[2]} ${H < 12 ? 'AM' : 'PM'}`; };
   const when = (o.date && o.time)
@@ -165,7 +174,7 @@ ${o.confirmation ? `<div class="code">${esc(o.confirmation)}</div>` : ''}
 </div></div></body></html>`;
 }
 
-function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir, pdfSaveDir = null, render = renderPdf, sync = null, updater = null, restart = () => {}, proxyProbe = (proxy) => probeProxy(proxy, { url: TT_API + '/id/v1/nonce', headers: appHeaders() }), inbox = null, counter = null, pages = null }) {
+function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir, pdfSaveDir = null, exportDir = null, exportConcurrency = 3, trace = () => {}, render = renderPdf, sync = null, updater = null, restart = () => {}, proxyProbe = (proxy) => probeProxy(proxy, { url: TT_API + '/id/v1/nonce', headers: appHeaders() }), inbox = null, counter = null, pages = null }) {
   const namesFor = (b) => ({ ...(b.randomName === true ? randomName() : { firstName: b.firstName, lastName: b.lastName }), password: typeof b.password === 'string' ? b.password : '' });
   const emailsOf = (b) => [...new Set((Array.isArray(b.emails) ? b.emails : [b.email]).map((x) => String(x || '').trim()).filter(Boolean))];
   let proxyTest = null;   // { total, done, ok, running, results: [{ line, label, ok, ms, error }] } of the last proxy test
@@ -173,6 +182,24 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
   let loginJob = null;   // while automatic login runs: { total, done, ok, running }, shown at the top of the page
   const changed = () => { store.save(); engine.forget(); engine.kick(); };
   const liveHolds = () => Object.values(store.state.holds || {}).filter((h) => h && h.expiresAt > Date.now()).sort((a, b) => a.expiresAt - b.expiresAt);
+  // The orders the My shows check has loaded (it runs at start and when you open My shows). Copy, CSV and export use these,
+  // so they do not ask TodayTix again.
+  const checkedOrders = () => {
+    const so = client.ordersSoFar ? client.ordersSoFar() : null;
+    if (!so) throw new Error('Orders are not loaded yet. Open My shows, wait for it to finish, then try again.');
+    return so.orders;
+  };
+  // The upcoming orders, sorted by show time, with their ticket links. Tickets with no public link yet get one first.
+  async function sheetOrders(now) {
+    const orders = checkedOrders();
+    const upcoming = orders.filter((o) => o.at > now).sort((a, b) => a.at - b.at);
+    const missing = [];
+    for (const o of upcoming) for (let t = 0; t < (o.barcodes?.length || 0); t++) if (!publisher.has(`${o.id}-${t}`)) missing.push({ key: `${o.id}-${t}`, html: ticketPage(o, t), label: ticketLabel(o, t) });
+    let linkError = null;
+    if (missing.length) { try { await publisher.publish(missing); } catch (e) { linkError = e.message; trace('csv', 'Ticket links not published: ' + e.message); } }
+    const linksFor = (o) => Array.from({ length: o.barcodes?.length || 0 }, (_, t) => publisher.url(`${o.id}-${t}`)).filter(Boolean);
+    return { upcoming, linksFor, linkError };
+  }
   const orderById = async (id) => (await client.orders()).orders.find((o) => o.id === id);
   /** The order behind a ticket request, and how many tickets (barcodes) it has. */
   const ticketFor = async (b) => {
@@ -183,11 +210,88 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     return { id, order, n: order.barcodes?.length || 1 };
   };
 
+  // The export runs in the background: the page starts it, then reads its progress from /api/export/status.
+  // Every failure is written to the Detailed log, so a problem can be read there.
+  let exportJob = null;
+  const runExport = async () => {
+    const job = exportJob;
+    const fail = (msg) => { job.running = false; job.error = msg; job.step = 'Failed'; trace('export', 'Export failed: ' + msg); };
+    try {
+      const now = Date.now();
+      const port = server.address().port;
+      job.step = 'Reading orders'; job.pct = 2;
+      const orders = checkedOrders();
+      // Only shows that have not started yet, and only orders not already exported before (the export log remembers them).
+      const doneIds = new Set(readLog(exportDir).flatMap((e) => e.done || []).map(String));
+      const upcoming = orders.filter((o) => o.at > now && !doneIds.has(String(o.id)));
+      if (!upcoming.length) { job.pct = 100; job.step = 'Nothing new to export'; job.running = false; trace('export', 'Export: nothing new (every upcoming order is already exported)'); return; }
+      job.orders = upcoming.length;
+      trace('export', `Export started: ${upcoming.length} upcoming order(s)`);
+      // Tickets that have no public link yet are published first, the same way new tickets are.
+      job.step = 'Publishing ticket links'; job.pct = 5;
+      const pages = [];
+      for (const o of upcoming) for (let t = 0; t < (o.barcodes?.length || 0); t++) {
+        const key = `${o.id}-${t}`;
+        if (!publisher.has(key)) pages.push({ key, html: ticketPage(o, t), label: ticketLabel(o, t) });
+      }
+      if (pages.length) {
+        try { await publisher.publish(pages); }
+        catch (e) { job.publishError = e.message; trace('export', 'Publishing ticket links failed: ' + e.message); }
+      }
+      // Every PDF is one job. Up to exportConcurrency run at once; each worker has its own browser profile,
+      // because two Edge windows cannot share one profile.
+      job.step = 'Making PDFs'; job.pct = 10;
+      const links = {}, failed = new Set(), jobsList = [];
+      for (const o of upcoming) {
+        const day = ymd(o.at), dir = path.join(exportDir, day, String(o.id));
+        const rel = (f) => `${day}/${o.id}/${f}`;
+        links[o.id] = { tickets: [], error: null };
+        try { fs.mkdirSync(dir, { recursive: true }); }
+        catch (e) { links[o.id].error = e.message; failed.add(o.id); trace('export', `Order ${o.id}: could not make folder: ${e.message}`); continue; }
+        const n = o.barcodes?.length || 0;
+        for (let t = 0; t < n; t++) jobsList.push({ o, dir, rel, t });
+      }
+      job.total = jobsList.length; job.done = 0;
+      const finishOne = () => { job.done++; job.pct = 10 + Math.round((80 * job.done) / Math.max(1, job.total)); };
+      const runJob = async (item, profileDir) => {
+        const L = links[item.o.id];
+        const what = `ticket ${item.t + 1}`;
+        try {
+          const pdf = await render(`http://127.0.0.1:${port}/ticket/${item.o.id}/${item.t}`, { profileDir });
+          fs.writeFileSync(path.join(item.dir, `ticket-${item.t + 1}.pdf`), pdf);
+          L.tickets[item.t] = { url: publisher.url(`${item.o.id}-${item.t}`), pdf: item.rel(`ticket-${item.t + 1}.pdf`) };
+        } catch (e) {
+          L.error = `${what}: ${e.message}`; failed.add(item.o.id);
+          trace('export', `Order ${item.o.id} (${item.o.show || 'show'}), ${what} failed: ${e.message}`);
+        }
+        finishOne();
+      };
+      let next = 0;
+      const worker = async (w) => { const profileDir = `${pdfProfileDir}-w${w}`; while (next < jobsList.length) await runJob(jobsList[next++], profileDir); };
+      await Promise.all(Array.from({ length: Math.min(exportConcurrency, jobsList.length) }, (_, w) => worker(w)));
+      for (const id of Object.keys(links)) links[id].tickets = Array.from(links[id].tickets, (x) => x || { url: null, pdf: null });
+      job.step = 'Writing the export page'; job.pct = 92;
+      const exported = Date.now();
+      const file = path.join(exportDir, `tickets-${new Date(exported).toISOString().slice(0, 16).replace(/[:T]/g, '-')}.html`);
+      job.errors = failed.size;
+      const done = upcoming.filter((o) => !failed.has(o.id)).map((o) => String(o.id));
+      const log = appendLog(exportDir, { at: exported, file: path.basename(file), orders: upcoming.length, errors: failed.size, publishError: job.publishError, done });
+      fs.writeFileSync(file, exportHtml({ days: exportDays(upcoming, exported), exported, links, log }));
+      job.file = file;
+      job.pct = 100; job.step = 'Done'; job.running = false;
+      trace('export', `Export done: ${upcoming.length} order(s), ${failed.size} with errors, page ${file}`);
+      openUrl('file:///' + encodeURI(file.replace(/\\/g, '/')));
+    } catch (e) { fail(e.message); }
+  };
+  // Requests being made right now, by key. A second identical request is refused instead of starting again.
+  const busy = new Set();
+  const madeFile = (file) => Boolean(file && pdfSaveDir && fs.existsSync(file));
+  const openFile = (file) => openUrl('file:///' + encodeURI(file.replace(/\\/g, '/')));
   const routes = {
     'GET /api/state': () => ({
       loggedIn: client.loggedIn(), accounts: client.accounts(),
       plan: store.plan, settings: store.settings, fields: FIELDS, groups: GROUPS, holds: liveHolds(), done: store.state.done, fails: store.state.fails,
-      ...engine.state(), profile: checkout.profile(), log: store.logs().slice(0, 80), now: Date.now(), stars: store.stars.ids, proxies: store.proxies, proxyUsage: proxyUsage.snapshot(),
+      ...engine.state(), log: store.logs().slice(0, 80), now: Date.now(), stars: store.stars.ids, proxies: store.proxies, proxyUsage: proxyUsage.snapshot(),
       orders: client.ordersProgress ? client.ordersProgress() : null, login: loginJob ? { ...loginJob } : null, proxyTest: proxyTestView(false), inbox: inbox ? inbox.status() : null, sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
     }),
     'GET /api/shows': async (_b, q) => ({ shows: await client.shows(q.get('city') || store.settings.city) }),
@@ -198,7 +302,6 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       const numSeats = Number(b.numSeats), phone = String(b.phone || '').trim(), pickupName = String(b.pickupName || '').trim();
       if (!ids.length || ids.some((x) => !/^\d+$/.test(x))) throw new Error('Pick at least one performance');
       if (!(numSeats >= 1 && numSeats <= 6)) throw new Error('Pick how many tickets');
-      if (!phone || !pickupName) throw new Error('Phone number and pick-up name are needed');
       const results = await client.enterLottery({ showtimeIds: ids, numSeats, phone, countryCode: String(b.countryCode || '').trim(), pickupName });
       store.log('info', `lottery entered for ${ids.length} performance(s): ${results.filter((r) => r.ok).length}/${results.length} accounts`);
       return { results };
@@ -207,19 +310,18 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     'POST /api/counter/scan': async () => { if (!counter) throw new Error('Counter is off'); await counter.scan(); return counter.snapshot(); },
     'POST /api/counter/settings': (b) => { if (!counter) throw new Error('Counter is off'); counter.set({ enabled: b.enabled }); return counter.snapshot(); },
     // One code per request, on one account's own basket. The page sends them one after another.
-    // Make a basket by hand: Firefox opens TodayTix signed in as the chosen account; then the cart id is read from its history and Firefox closes.
+    // Make a basket by hand: Chrome opens TodayTix signed in as the chosen account; the codes are then sent from that window.
     'POST /api/giftcards/open': async (b) => {
       if (!client.accounts().some((a) => a.id === b.accountId)) throw new Error('Pick an account');
       await checkout.openAccount(b.accountId, 'https://www.todaytix.com/');
       return {};
     },
-    'POST /api/giftcards/cart': async () => checkout.readCartId(),
     'POST /api/giftcards/check': async (b) => {
-      const cartId = String(b.cartId || '').trim(), code = String(b.code || '').trim();
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cartId)) throw new Error('That is not a cart id (it looks like 716ed379-78c9-46c5-93dd-b55069be065a)');
+      const code = String(b.code || '').trim();
       if (!/^[A-Za-z0-9-]{4,40}$/.test(code)) throw new Error('That is not a gift card code');
-      if (!client.accounts().some((a) => a.id === b.accountId)) throw new Error('Pick an account');
-      return client.voucher(b.accountId, cartId, code);
+      const account = client.accounts().find((a) => a.id === b.accountId);
+      if (!account) throw new Error('Pick an account');
+      return checkout.checkVoucher(account.id, code, account.email);
     },
     'POST /api/star': (b) => {
       const id = String(b.showId || '');
@@ -232,6 +334,24 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     'GET /api/detail': () => ({ lines: store.details().slice(0, 400), file: store.detailFile }),
     'GET /api/windows': async (_b, q) => ({ windows: await client.windows(q.get('showId')) }),
     'GET /api/orders': async () => client.orders(),
+    // The upcoming orders as a CSV, in the seller's sheet layout. Opens the file when it is saved.
+    'POST /api/orders/csv': async () => {
+      if (!exportDir) throw new Error('No export folder is set');
+      const now = Date.now();
+      const { upcoming, linksFor, linkError } = await sheetOrders(now);
+      fs.mkdirSync(exportDir, { recursive: true });
+      const stamp = new Date(now).toISOString().slice(0, 16).replace(/[:T]/g, '-');
+      const file = path.join(exportDir, `orders-${stamp}.csv`);
+      fs.writeFileSync(file, '\uFEFF' + ordersCsv(upcoming, linksFor));   // the byte-order mark lets Excel read the letters right
+      openFile(file);
+      return { rows: upcoming.length, file, linkError };
+    },
+    // The same table as text, for pasting straight into a Google Sheet (the page copies it).
+    'POST /api/orders/copy': async () => {
+      const now = Date.now();
+      const { upcoming, linksFor, linkError } = await sheetOrders(now);
+      return { rows: upcoming.length, text: ordersTsv(upcoming, linksFor), linkError };
+    },
     'GET /api/orders/so-far': () => client.ordersSoFar(),
     // One e-mail or a list of them. Each one is asked on its own, so one bad address does not stop the rest.
     'POST /api/login/request': async (b) => {
@@ -246,7 +366,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     },
     // With an AYCD Inbox key: ask for the code, read it from the mailbox and log in, for every e-mail (a few at a time).
     'POST /api/login/auto': async (b) => {
-      if (!inbox || !inbox.enabled()) throw new Error('Set the AYCD Inbox key first (Accounts tab)');
+      if (!inbox || !inbox.enabled()) throw new Error('Set the AYCD Inbox key first (Settings tab)');
       const list = emailsOf(b);
       if (!list.length) throw new Error('Enter at least one e-mail');
       if (loginJob) throw new Error('A login is already running');
@@ -329,7 +449,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     },
     'POST /api/plan/reset': () => { store.state.done = {}; store.state.fails = {}; store.state.carts = {}; changed(); return {}; },
     'GET /api/proxies/test': () => proxyTestView(true) || { total: 0, done: 0, ok: 0, running: false, results: [] },
-    // Opens Firefox through one saved proxy ("random" = any of them). Nothing is signed in.
+    // Opens Chrome through one saved proxy ("random" = any of them). Nothing is signed in.
     'POST /api/proxies/open': async (b) => {
       const list = cleanList(store.proxies);
       const picked = b.index === 'random' ? randomProxy(list) : parseProxy(list[Number(b.index)]);
@@ -378,7 +498,6 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       await checkout.open(hold);
       return {};
     },
-    'POST /api/browser/google': async () => { await checkout.visit('https://accounts.google.com'); return {}; },
     'POST /api/sync/key': async (b) => { if (!sync) throw new Error('Cloud sync is off'); await sync.useKey(b.key); changed(); return sync.status(); },
     'POST /api/sync/now': async () => { if (!sync) throw new Error('Cloud sync is off'); if (await sync.pull()) changed(); return sync.status(); },
     'POST /api/update/check': async () => { if (!updater) throw new Error('Updates are off'); return updater.check(); },
@@ -388,18 +507,40 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     'POST /api/quit': () => { setTimeout(quit, 200); return {}; },
     'POST /api/ticket/share': async (b) => {
       const { id, order, n } = await ticketFor(b);
-      const pages = [];
-      for (let t = 0; t < n; t++) pages.push({ key: `${id}-${t}`, html: ticketPage(order, t) });
-      const urls = await publisher.publish(pages);
-      for (const url of urls) openUrl(url);
-      return { opened: urls.length };
+      const keys = Array.from({ length: n }, (_, t) => `${id}-${t}`);
+      if (keys.every((k) => publisher.has(k))) {
+        const urls = keys.map((k) => publisher.url(k));
+        for (const url of urls) openUrl(url);
+        return { opened: urls.length, existing: true, urls };
+      }
+      if (busy.has('share:' + id)) return { opened: 0, busy: true };
+      busy.add('share:' + id);
+      try {
+        const pages = [];
+        for (let t = 0; t < n; t++) pages.push({ key: `${id}-${t}`, html: ticketPage(order, t), label: ticketLabel(order, t) });
+        const urls = await publisher.publish(pages);
+        for (const url of urls) openUrl(url);
+        return { opened: urls.length };
+      } finally { busy.delete('share:' + id); }
     },
     'POST /api/ticket/pdf': async (b) => {
       const { id, n } = await ticketFor(b);
+      const files = Array.from({ length: n }, (_, t) => path.join(pdfSaveDir || '', `ticket-${id}-${t + 1}.pdf`));
+      if (files.every(madeFile)) { files.forEach(openFile); return { opened: n, existing: true, saved: pdfSaveDir }; }
+      if (busy.has('pdf:' + id)) return { opened: 0, busy: true, saved: pdfSaveDir };
       const port = server.address().port;
       for (let t = 0; t < n; t++) openUrl(`http://127.0.0.1:${port}/pdf/${id}/${t}`);
       return { opened: n, saved: pdfSaveDir };
     },
+    // Starts the export in the background and returns at once; the page follows it through /api/export/status.
+    'POST /api/export/tickets': async () => {
+      if (!exportDir) throw new Error('No export folder is set');
+      if (exportJob && exportJob.running) throw new Error('An export is already running');
+      exportJob = { running: true, pct: 0, step: 'Starting', done: 0, total: 0, orders: 0, errors: 0, file: null, error: null, publishError: null };
+      runExport();
+      return { started: true };
+    },
+    'GET /api/export/status': () => (exportJob ? { ...exportJob } : { running: false, pct: 0, step: '' }),
   };
 
   const server = http.createServer(async (req, res) => {
@@ -421,6 +562,8 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       if (!order) return send(404, 'No such ticket', 'text/plain');
       const n = order.barcodes?.length || 0;
       const t = n ? Math.min(parseInt(tAsked, 10), n - 1) : 0;
+      if (busy.has('pdf:' + id)) return send(409, 'This ticket PDF is already being made', 'text/plain');
+      busy.add('pdf:' + id);
       try {
         const pdf = await render(`http://127.0.0.1:${port}/ticket/${id}/${t}`, { profileDir: pdfProfileDir });
         // Keep a copy on this PC: the same file name each time, so a repeat replaces the older copy.
@@ -430,7 +573,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
         }
         res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="ticket-${id}-${t + 1}.pdf"`, 'Cache-Control': 'no-store' });
         return res.end(pdf);
-      } catch (e) { return send(500, e.message, 'text/plain'); }
+      } catch (e) { return send(500, e.message, 'text/plain'); } finally { busy.delete('pdf:' + id); }
     }
     if (req.method === 'GET' && /^\/ticket(?:\/|$)/.test(url.pathname)) {
       const seg = url.pathname.split('/').filter(Boolean);          // ['ticket', id, t?]
@@ -472,7 +615,7 @@ async function publishNewTickets({ client, publisher, now = Date.now }) {
     const n = o.barcodes?.length || 0;                     // no codes yet: try again next time
     for (let t = 0; t < n; t++) {
       const key = `${o.id}-${t}`;
-      if (!publisher.has(key)) pages.push({ key, html: ticketPage(o, t) });
+      if (!publisher.has(key)) pages.push({ key, html: ticketPage(o, t), label: ticketLabel(o, t) });
     }
   }
   if (pages.length) await publisher.publish(pages);

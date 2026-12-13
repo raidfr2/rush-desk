@@ -29,10 +29,6 @@ test('every setting has a label, a plain explanation and a described group', () 
   for (const g of GROUPS) assert.ok(g.help && FIELDS.some((f) => f.group === g.name), g.name);
 });
 
-test('the default Firefox path is a real Windows path, backslashes intact', () => {
-  assert.equal(require('../src/settings').DEFAULTS.firefoxPath, String.raw`E:\Bots\firefox\firefox\firefox.exe`);
-});
-
 test('the city is one of the listed choices, New York unless chosen', () => {
   const { clean, FIELDS } = require('../src/settings');
   assert.equal(clean({}).city, '1');

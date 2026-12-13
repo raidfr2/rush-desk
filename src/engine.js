@@ -86,7 +86,7 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
     log('hold', `${name} ${win.time}: held ${hold.seats} ticket(s)${hold.email ? ' on ' + hold.email : ''}`);
     trace('hold', `${name} ${win.time}: HELD ${hold.seats} ticket(s)${hold.email ? ' on ' + hold.email : ''}, expires in ${span(hold.expiresAt - now())}`);
     if (settings().openCheckout) {
-      trace('info', 'Opening checkout in Firefox');
+      trace('info', 'Opening checkout in Chrome');
       try { await checkout(hold); trace('info', 'Checkout opened'); }
       catch (e) { log('error', 'could not open checkout: ' + e.message); trace('error', 'Could not open checkout: ' + e.message); }
     } else trace('info', 'Not opening checkout ("Open checkout automatically" is off)');

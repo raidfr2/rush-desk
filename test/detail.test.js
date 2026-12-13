@@ -83,10 +83,3 @@ test('each request is traced with its status and time, never with tokens', async
   assert.match(lines[0], /^POST \/api\/v2\/customers\/me\/rushGrants → 400 in \d+ ms: Nope$/);
   assert.ok(!lines.join().includes('SECRET'));
 });
-test('a gift card code is read from the cart answer: balance when accepted, TodayTix\'s own words when refused', async () => {
-  const mk = (status, json) => createClient({ store: { account: { accessToken: 'T', customerId: 'c' }, save() {} }, fetch: async () => ({ status, text: async () => JSON.stringify(json) }), settings: () => clean({}), trace: () => {} });
-  const bad = await mk(400, { error: { code: 'INVALID_VOUCHER', message: 'This voucher has no remaining balance.' } }).voucher('cart', 'ABCD1234', 'a@b.c');
-  assert.deepEqual([bad.ok, bad.message], [false, 'This voucher has no remaining balance.']);
-  const good = await mk(201, { data: { total: { amount: 25120, currency: 'USD' }, voucher: { code: 'X', discount: { amount: 9800, currency: 'USD' }, balance: { amount: 9800, currency: 'USD' }, balanceRemaining: { amount: 0, currency: 'USD' } } } }).voucher('cart', 'ABCD1234', 'a@b.c');
-  assert.equal(good.ok, true); assert.equal(good.voucher.balance.amount, 9800); assert.equal(good.voucher.left.amount, 0);
-});

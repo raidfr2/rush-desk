@@ -78,7 +78,44 @@ function talk(wsUrl) {
   });
 }
 
-async function openChrome({ exe, dir, cookie, url, proxy = null, spawnChrome = (a) => spawn(exe, a, { detached: true, stdio: 'ignore' }).unref() }) {
+/** Runs in TodayTix's page before its own scripts: puts the login into the state the site saves and reads. */
+const saveLogin = (data) => `(() => {
+  if (location.hostname !== 'www.todaytix.com') return;
+  let root = {}; try { root = JSON.parse(localStorage.getItem('persist:root')) || {}; } catch {}
+  let viewer = {}; try { viewer = JSON.parse(root.viewer) || {}; } catch {}
+  viewer.auth = Object.assign({}, viewer.auth, { data: ${JSON.stringify(data)} });
+  root.viewer = JSON.stringify(viewer);
+  if (!root._persist) root._persist = JSON.stringify({ version: -1, rehydrated: true });
+  localStorage.setItem('persist:root', JSON.stringify(root));
+})()`;
+
+/**
+ * Sign the normal website in as an account. The site does not read the app's login cookie there: it keeps its login in its own
+ * saved state (localStorage "persist:root", viewer.auth.data). The refresh token is left out on purpose, so this window can never
+ * change or revoke the app's login. It stays signed in as long as the access token lasts; opening it again renews it.
+ */
+async function signInWeb(c, { login, url, wait = sleep, tries = 120 }) {
+  const { access_token, token_type, scope, expires_in } = JSON.parse(login);
+  await c.send('Network.enable');
+  // With this cookie present the site keeps a saved login that has no refresh token, instead of wiping it.
+  const r = await c.send('Network.setCookie', { name: 'bearer', value: JSON.stringify({ accessToken: access_token, refreshToken: '', signInType: 'EMAIL' }),
+    domain: '.todaytix.com', path: '/', secure: true, expires: Math.floor(Date.now() / 1000) + 24 * 3600 });
+  if (!r.success) throw new Error('Chrome refused the login cookie');
+  await c.send('Page.enable');
+  await c.send('Page.addScriptToEvaluateOnNewDocument', { source: saveLogin({ access_token, token_type, scope, expires_in }) });
+  await c.send('Page.navigate', { url });
+  // The script above only lives while this connection is open, so wait for the page before letting go.
+  for (let i = 0; i < tries; i++) {
+    try {
+      const s = await c.send('Runtime.evaluate', { expression: "location.hostname === 'www.todaytix.com' && document.readyState !== 'loading'", returnByValue: true });
+      if (s.result.value) return;
+    } catch {}   // the page is between two documents
+    await wait(250);
+  }
+  throw new Error('TodayTix did not load, so the account could not be signed in. Check the proxy, or turn off the random proxy in Settings.');
+}
+
+async function openChrome({ exe, dir, cookie, webLogin = null, url, proxy = null, spawnChrome = (a) => spawn(exe, a, { detached: true, stdio: 'ignore' }).unref() }) {
   const port = await freePort();
   const args = [`--user-data-dir=${dir}`, `--remote-debugging-port=${port}`, '--remote-allow-origins=*', '--no-first-run', '--no-default-browser-check', '--disable-sync', '--new-window'];
   const px = proxyArg(proxy);
@@ -92,11 +129,15 @@ async function openChrome({ exe, dir, cookie, url, proxy = null, spawnChrome = (
   if (!page) throw new Error('Chrome did not start');
   const c = await talk(page.webSocketDebuggerUrl);
   try {
-    await c.send('Network.enable');
-    const r = await c.send('Network.setCookie', { name: 'tt-app-auth', value: cookie, domain: 'www.todaytix.com', path: '/', secure: true, expires: Math.floor(Date.now() / 1000) + 24 * 3600 });
-    if (!r.success) throw new Error('Chrome refused the login cookie');
-    await c.send('Page.navigate', { url });
+    if (cookie) {
+      await c.send('Network.enable');
+      const r = await c.send('Network.setCookie', { name: 'tt-app-auth', value: cookie, domain: 'www.todaytix.com', path: '/', secure: true, expires: Math.floor(Date.now() / 1000) + 24 * 3600 });
+      if (!r.success) throw new Error('Chrome refused the login cookie');
+    }
+    if (webLogin) await signInWeb(c, { login: webLogin, url });
+    else await c.send('Page.navigate', { url });
   } finally { c.close(); }
+  return { port };
 }
 
-module.exports = { openChrome, findChrome, installChrome, proxyArg };
+module.exports = { openChrome, signInWeb, findChrome, installChrome, proxyArg };

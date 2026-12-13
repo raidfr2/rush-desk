@@ -6,7 +6,7 @@ function setup(deploy) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-publish-'));
   const siteDir = path.join(root, 'site');
   const dataDir = path.join(root, 'data');
-  fs.mkdirSync(siteDir, { recursive: true });
+  fs.mkdirSync(path.join(siteDir, 'public'), { recursive: true });   // the hosting folder has a public folder
   const calls = [];
   const publisher = createPublisher({ siteDir, dataDir, siteUrl: 'https://example.test', deploy: async (dir, project) => { calls.push({ dir, project }); if (deploy) await deploy(); } });
   return { siteDir, dataDir, publisher, calls };
@@ -57,4 +57,26 @@ test('publishNewTickets publishes only upcoming tickets that have no link yet', 
   const count = await publishNewTickets({ client, publisher, now });
   assert.equal(count, 2);
   assert.deepEqual(published, ['2-0', '2-1']);
+});
+
+test('without the hosting folder, publish says so clearly and writes nothing', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-pub-'));
+  const siteDir = path.join(dataDir, 'missing-site');   // does not exist, like on another PC
+  let deployed = false;
+  const pub = createPublisher({ siteDir, dataDir, deploy: async () => { deployed = true; } });
+  await assert.rejects(pub.publish([{ key: 'k', html: '<p>x</p>' }]), /Ticket links are not set up on this PC/);
+  assert.equal(deployed, false);
+  assert.equal(fs.existsSync(siteDir), false, 'nothing is created');
+});
+
+test('a new ticket link starts with its row and seat, and keeps a random part', async () => {
+  const { createPublisher, slugOf } = require('../src/publish');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-seat-'));
+  fs.mkdirSync(path.join(root, 'site', 'public'), { recursive: true });
+  const pub = createPublisher({ siteDir: path.join(root, 'site'), dataDir: path.join(root, 'data'), deploy: async () => {} });
+  const [url] = await pub.publish([{ key: '9-0', html: '<html><head></head></html>', label: 'row A seat 4' }]);
+  assert.match(url, /\/row-a-seat-4-[0-9a-f]{32}\/$/);
+  assert.equal(pub.url('9-0'), url, 'the same ticket keeps its link');
+  assert.equal(slugOf('row LL seat 13'), 'row-ll-seat-13');
+  assert.equal(slugOf(''), '');
 });

@@ -1,6 +1,6 @@
 {
   "name": "rush-desk",
-  "version": "1.6.8",
+  "version": "1.6.15",
   "private": true,
   "scripts": {
     "test": "node --test \"test/*.test.js\"",

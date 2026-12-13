@@ -3,7 +3,7 @@ const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
 const crypto = require('node:crypto');
-const { parseProxy, cleanList, firefoxProxyPrefs, fetchViaProxy, proxyFetch } = require('../src/proxy');
+const { parseProxy, cleanList, fetchViaProxy, proxyFetch } = require('../src/proxy');
 
 // ---- a self-signed cert for the local HTTPS target ----
 function derLen(n) { if (n < 128) return Buffer.from([n]); const b = []; while (n > 0) { b.unshift(n & 0xff); n >>= 8; } return Buffer.from([0x80 | b.length, ...b]); }
@@ -109,22 +109,6 @@ test('parseProxy understands the supported forms', () => {
 });
 test('cleanList trims and drops empty lines', () => {
   assert.deepEqual(cleanList(['  a ', '', 'b', null, '  ']), ['a', 'b']);
-});
-test('firefoxProxyPrefs writes full prefs for direct, http and socks5', () => {
-  const direct = firefoxProxyPrefs(null).join('\n');
-  assert.match(direct, /"network\.proxy\.type", 0/);
-  assert.match(direct, /"network\.proxy\.http", ""/);
-  const hp = firefoxProxyPrefs(parseProxy('http://h:8080')).join('\n');
-  assert.match(hp, /"network\.proxy\.type", 1/);
-  assert.match(hp, /"network\.proxy\.http", "h"/);
-  assert.match(hp, /"network\.proxy\.http_port", 8080/);
-  assert.match(hp, /"network\.proxy\.ssl", "h"/);
-  assert.match(hp, /"network\.proxy\.share_proxy_settings", true/);
-  const sp = firefoxProxyPrefs(parseProxy('socks5://h:1080')).join('\n');
-  assert.match(sp, /"network\.proxy\.socks", "h"/);
-  assert.match(sp, /"network\.proxy\.socks_port", 1080/);
-  assert.match(sp, /"network\.proxy\.socks_remote_dns", true/);
-  assert.match(sp, /"network\.proxy\.http", ""/);
 });
 test('fetchViaProxy without a proxy goes direct', async () => {
   const target = await startHttpTarget();

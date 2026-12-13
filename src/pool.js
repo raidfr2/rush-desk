@@ -6,6 +6,13 @@ const crypto = require('node:crypto');
 const { createClient } = require('./tt');
 const { HoldError } = require('./engine');
 
+/** A random US-style phone number: 10 digits, where the area code and the exchange start with 2 to 9. */
+function randomPhone() {
+  const digits = (n) => Array.from({ length: n }, () => crypto.randomInt(10)).join('');
+  const lead = () => String(crypto.randomInt(2, 10));
+  return lead() + digits(2) + lead() + digits(2) + digits(4);
+}
+
 function createPool({ store, settings, fetch, trace }) {
   const clients = new Map();   // account id -> its client (each client refreshes its own token)
   let ordersProg = null;       // progress of the My shows check: { done, total, failed, running }
@@ -71,13 +78,13 @@ function createPool({ store, settings, fetch, trace }) {
     async lotteryWindows(showId) { return clientFor(need().id).lotteryWindows(showId); },
     /** Every lottery performance of a show, open or not yet open (for the ticket counter). */
     async lotteryAll(showId) { return clientFor(need().id).lotteryWindows(showId, true); },
-    /** Enters the lottery with every active account (or just the given ones). A failing account is reported, the others still go. */
+    /** Enters the lottery with every active account (or just the given ones). Each account is entered under its own name and a random phone number. A failing account is reported, the others still go. */
     async enterLottery(entry, ids) {
       const accounts = ids ? ids.map(byId).filter(Boolean) : active();
       if (!accounts.length) throw new HoldError('terminal', 'Activate at least one account');
       const results = [];
       for (const a of accounts) {
-        try { await clientFor(a.id).enterLottery(entry); results.push({ email: a.email, ok: true }); }
+        try { await clientFor(a.id).enterLottery({ ...entry, pickupName: a.name || a.email, phone: randomPhone() }); results.push({ email: a.email, ok: true }); }
         catch (e) { results.push({ email: a.email, ok: false, error: e.message }); }
       }
       return results;
@@ -111,20 +118,14 @@ function createPool({ store, settings, fetch, trace }) {
       const r = await clientFor(a.id).hold(showtimeId, count);
       return { ...r, accountId: a.id, email: a.email };
     },
-    /** One gift card code on one account's basket. */
-    async voucher(id, cartId, code) {
-      const a = byId(id);
-      if (!a || !a.accessToken || !a.customerId) throw new HoldError('terminal', 'That account is not logged in');
-      return clientFor(a.id).voucher(cartId, code, a.email);
-    },
     async unlock(showId, id) {
       const a = id ? byId(id) : need();
       await clientFor(a.id).unlock(showId);
     },
-    async authCookie(id) {
+    async authCookie(id, minLife) {
       const a = id ? byId(id) : need();
       if (!a) throw new Error('That account is gone');
-      return clientFor(a.id).authCookie();
+      return clientFor(a.id).authCookie(minLife);
     },
   };
 }

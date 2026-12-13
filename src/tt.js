@@ -96,9 +96,9 @@ function createClient({ store, account = () => store.account, fetch = globalThis
     })().finally(() => { refreshing = null; });
   }
 
-  async function ensureFresh() {
+  async function ensureFresh(minLife = 5 * 60e3) {
     const a = account();
-    if (a.refreshToken && (!a.expiresAt || a.expiresAt - Date.now() < 5 * 60e3)) await refresh().catch(() => false);
+    if (a.refreshToken && (!a.expiresAt || a.expiresAt - Date.now() < minLife)) await refresh().catch(() => false);
   }
 
   async function call(method, route, { query, body, form, bearer, retry = true } = {}) {
@@ -258,11 +258,14 @@ function createClient({ store, account = () => store.account, fetch = globalThis
           image: o.show?.posterImageSquareUrl || o.show?.posterImageUrl || '',
           address: (theater && typeof theater === 'object' ? [theater.address || theater.addressLine1 || theater.address1 || theater.street, theater.city, theater.state, theater.postalCode].filter((v) => typeof v === 'string' && v).join(', ') : ''),
           date: st.localDate || '', time: st.localTime || '', at: toMillis(o.showDatetime || st.datetime),
+          tz: o.show?.timezone || o.showtime?.show?.location?.timezone || '',
           seats: o.numSeats ?? (seats.seats || []).length, section: seats.sectionName || '', row: seats.row || '',
           seatNumbers: (seats.seats || []).map(String), purchasedAt: toMillis(o.purchaseDatetime),
+          money: orderMoney(o),
           barcodes: (o.barcodes || []).filter((b) => b.imageUrl).map((b) => ({ type: String(b.type || ''), image: String(b.imageUrl) })),
         };
-      });
+        // Gift cards are orders too, but not tickets: they are named one, or belong to no performance.
+      }).filter((o) => (o.at || o.date) && !/gift\s*card/i.test(o.show));
     },
     async hold(showtimeId, count) {
       needLogin();
@@ -276,28 +279,14 @@ function createClient({ store, account = () => store.account, fetch = globalThis
       if (expiresAt < Date.now() || expiresAt > Date.now() + 3600e3) expiresAt = 0;   // not a believable expiry
       return { holdId, expiresAt, url: `${SITE}/checkout/basket?holdId=${holdId}`, proxy: r.proxy || null };
     },
-    /** Applies one gift card code to a basket (cart) of this account. Reports what TodayTix answered; never throws on a refusal. */
-    async voucher(cartId, code, email) {
-      needLogin();
-      await ensureFresh();
-      const r = await call('POST', `/api/v3/carts/${encodeURIComponent(cartId)}/vouchers`, { body: { code, email } });
-      if (r.status === 429) throw new HoldError('rate', 'Too many requests');
-      if (r.status >= 500) throw new HoldError('net', `TodayTix error ${r.status}`);
-      if (r.status >= 300) return { status: r.status, ok: false, message: r.json?.error?.message || messageOf(r), reason: r.json?.error?.code || '' };
-      // TodayTix answers with the whole cart; what matters is the voucher part (amounts are in cents).
-      const v = r.json?.data?.voucher;
-      if (!v) return { status: r.status, ok: true, message: 'Accepted, but the answer has no voucher details', body: (r.text || '').slice(0, 400) };
-      const money = (m) => (m && typeof m.amount === 'number' ? { amount: m.amount, currency: m.currency || '' } : null);
-      return { status: r.status, ok: true, message: '', voucher: { code: v.code || code, balance: money(v.balance), used: money(v.discount), left: money(v.balanceRemaining), total: money(r.json.data.total) } };
-    },
     async unlock(showId) {
       needLogin();
       ok(await call('POST', '/api/v2/customers/me/rushGrants', { body: { showId: String(showId) } }));
     },
     /** The login cookie TodayTix's checkout page reads. */
-    async authCookie() {
+    async authCookie(minLife) {
       needLogin();
-      await ensureFresh();
+      await ensureFresh(minLife);
       const a = account();
       return JSON.stringify({
         access_token: a.accessToken, refresh_token: a.refreshToken,
@@ -307,4 +296,12 @@ function createClient({ store, account = () => store.account, fetch = globalThis
     },
   };
 }
+/** Face value and amount paid for one order, in dollars. Paid is 0 when a voucher or credit covered the order. */
+function orderMoney(o) {
+  const val = (m) => (m && typeof m.value === 'number' ? m.value : 0);
+  const tix = o.tickets || o.ticketsOffice || [];
+  const face = typeof o.preDiscountSubtotal?.value === 'number' ? o.preDiscountSubtotal.value : tix.reduce((s, t) => s + val(t.salePrice), 0);
+  return { face, paid: val(o.total), currency: o.total?.currency || o.preDiscountSubtotal?.currency || 'USD' };
+}
+
 module.exports = { createClient, appHeaders, API };

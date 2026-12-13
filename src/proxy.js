@@ -1,6 +1,6 @@
 'use strict';
 // Proxies: every request goes through a random proxy from the list, and the proxy that landed a
-// hold is remembered so Firefox opens that checkout through the same proxy.
+// hold is remembered so Chrome opens that checkout through the same proxy.
 const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
@@ -48,8 +48,8 @@ function randomProxy(list) {
 }
 
 /**
- * A local, login-free door to a proxy that needs a username and password. Firefox cannot be given those, so it would
- * ask for them; instead Firefox talks to 127.0.0.1 and this adds the login on the way out.
+ * A local, login-free door to a proxy that needs a username and password. A browser cannot be given those, so it would
+ * ask for them; instead it talks to 127.0.0.1 and this adds the login on the way out.
  */
 const forwarders = new Map();
 async function localForwarder(proxy) {
@@ -57,7 +57,7 @@ async function localForwarder(proxy) {
   if (forwarders.has(key)) return forwarders.get(key);
   const auth = 'Basic ' + Buffer.from(`${proxy.username}:${proxy.password || ''}`).toString('base64');
   const net = require('node:net');
-  // One client connection (Firefox reuses it for many requests): every request gets the login, and CONNECT tunnels are relayed.
+  // One client connection (a browser reuses it for many requests): every request gets the login, and CONNECT tunnels are relayed.
   const handle = (client) => {
     client.on('error', () => client.destroy());
     let pending = Buffer.alloc(0), upstream = null, state = 'head', bodyLeft = 0, busy = false, piping = false;
@@ -133,42 +133,11 @@ async function localForwarder(proxy) {
   return f;
 }
 
-/** The proxy Firefox should be given: a proxy with a login goes through the local forwarder; anything else as it is. */
-async function firefoxProxyFor(proxy) {
+/** The proxy a browser should be given: a proxy with a login goes through the local forwarder; anything else as it is. */
+async function browserProxyFor(proxy) {
   if (!proxy || proxy.scheme === 'socks5' || !proxy.username) return proxy;
   const f = await localForwarder(proxy);
   return { ...proxy, scheme: 'http', host: '127.0.0.1', port: f.port, username: '', password: '' };
-}
-
-/** The full set of Firefox proxy prefs, as user.js lines. Empty (null) switches the profile to direct. */
-function firefoxProxyPrefs(proxy) {
-  const lines = [];
-  const P = (k, v) => lines.push(`user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});`);
-  if (!proxy) {
-    P('network.proxy.type', 0);
-    P('network.proxy.http', ''); P('network.proxy.http_port', 0);
-    P('network.proxy.ssl', ''); P('network.proxy.ssl_port', 0);
-    P('network.proxy.socks', ''); P('network.proxy.socks_port', 0);
-    P('network.proxy.socks_version', 5); P('network.proxy.socks_remote_dns', false);
-    P('network.proxy.share_proxy_settings', false); P('network.proxy.no_proxies_on', 'localhost, 127.0.0.1');
-    return lines;
-  }
-  P('network.proxy.type', 1);
-  if (proxy.scheme === 'socks5') {
-    P('network.proxy.http', ''); P('network.proxy.http_port', 0);
-    P('network.proxy.ssl', ''); P('network.proxy.ssl_port', 0);
-    P('network.proxy.socks', proxy.host); P('network.proxy.socks_port', proxy.port);
-    P('network.proxy.socks_version', 5); P('network.proxy.socks_remote_dns', true);
-    P('network.proxy.share_proxy_settings', false);
-  } else {
-    P('network.proxy.http', proxy.host); P('network.proxy.http_port', proxy.port);
-    P('network.proxy.ssl', proxy.host); P('network.proxy.ssl_port', proxy.port);
-    P('network.proxy.socks', ''); P('network.proxy.socks_port', 0);
-    P('network.proxy.socks_version', 5); P('network.proxy.socks_remote_dns', false);
-    P('network.proxy.share_proxy_settings', true);
-  }
-  P('network.proxy.no_proxies_on', 'localhost, 127.0.0.1');
-  return lines;
 }
 
 function headerLines(headers) {
@@ -349,4 +318,4 @@ async function probeProxy(proxy, { url, headers, timeoutMs = 15000 }) {
   }
 }
 
-module.exports = { probeProxy, parseProxy, cleanList, randomProxy, firefoxProxyPrefs, firefoxProxyFor, localForwarder, fetchViaProxy, proxyFetch };
+module.exports = { probeProxy, parseProxy, cleanList, randomProxy, browserProxyFor, localForwarder, fetchViaProxy, proxyFetch };
