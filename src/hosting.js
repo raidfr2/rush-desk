@@ -17,14 +17,16 @@ const CONFIG = {
   },
 };
 // Google's Firebase tool as one program from Google: it needs no Node.js and no typing.
-const TOOL_URL = 'https://firebase.tools/bin/win/instant/latest';
+const TOOL_URL = 'https://firebase.tools/bin/win/latest';
+const OWN_TOOL = 'firebase-cli.exe';   // not firebase.exe: an earlier version saved the wrong build under that name
 const SETUP = 'This PC is not signed in to the ticket site. Press Share on a ticket to sign in.';
 const tokenFile = () => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'configstore', 'firebase-tools.json');
 const authError = (message) => Object.assign(new Error(message), { auth: true });
 
 /** The Firebase tool on this PC: the app's own download, or one installed by hand. */
 function findFirebase(toolDir, env = process.env) {
-  const dirs = [toolDir, ...String(env.PATH || env.Path || '').split(path.delimiter), env.APPDATA && path.join(env.APPDATA, 'npm')];
+  if (toolDir && fs.existsSync(path.join(toolDir, OWN_TOOL))) return path.join(toolDir, OWN_TOOL);
+  const dirs = [...String(env.PATH || env.Path || '').split(path.delimiter), env.APPDATA && path.join(env.APPDATA, 'npm')];
   for (const dir of dirs.filter(Boolean)) {
     for (const name of ['firebase.exe', 'firebase.cmd']) if (fs.existsSync(path.join(dir, name))) return path.join(dir, name);
   }
@@ -34,7 +36,7 @@ function findFirebase(toolDir, env = process.env) {
 const signedIn = (file = tokenFile()) => { try { return Boolean(JSON.parse(fs.readFileSync(file, 'utf8')).tokens.refresh_token); } catch { return false; } };
 
 async function downloadFirebase(toolDir, { fetch = globalThis.fetch, minBytes = 20e6 } = {}) {
-  const exe = path.join(toolDir, 'firebase.exe'), part = exe + '.part';
+  const exe = path.join(toolDir, OWN_TOOL), part = exe + '.part';
   try {
     fs.mkdirSync(toolDir, { recursive: true });
     const r = await fetch(TOOL_URL, { signal: AbortSignal.timeout(900000) });
@@ -45,6 +47,7 @@ async function downloadFirebase(toolDir, { fetch = globalThis.fetch, minBytes = 
     fs.closeSync(fd);
     if (head.toString() !== 'MZ' || fs.statSync(part).size < minBytes) throw new Error('what arrived is not the program');
     fs.renameSync(part, exe);
+    fs.rmSync(path.join(toolDir, 'firebase.exe'), { force: true });
     return exe;
   } catch (e) {
     fs.rmSync(part, { force: true });

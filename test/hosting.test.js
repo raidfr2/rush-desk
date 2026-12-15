@@ -93,8 +93,10 @@ test('the tool is found in the app\'s own folder or on the PATH', () => {
   assert.equal(findFirebase(own, { PATH: onPath }), null);
   fs.writeFileSync(path.join(onPath, 'firebase.cmd'), '');
   assert.equal(findFirebase(own, { PATH: onPath }), path.join(onPath, 'firebase.cmd'));
-  fs.writeFileSync(path.join(own, 'firebase.exe'), '');
-  assert.equal(findFirebase(own, { PATH: onPath }), path.join(own, 'firebase.exe'));
+  fs.writeFileSync(path.join(own, 'firebase.exe'), '');   // the wrong build an earlier version saved: never used
+  assert.equal(findFirebase(own, { PATH: onPath }), path.join(onPath, 'firebase.cmd'));
+  fs.writeFileSync(path.join(own, 'firebase-cli.exe'), '');
+  assert.equal(findFirebase(own, { PATH: onPath }), path.join(own, 'firebase-cli.exe'));
 });
 
 test('only a whole program is kept after the download', async () => {
@@ -103,6 +105,6 @@ test('only a whole program is kept after the download', async () => {
   await assert.rejects(downloadFirebase(dir, { fetch: answer('<html>not it</html>'), minBytes: 4 }), /could not be downloaded/);
   await assert.rejects(downloadFirebase(dir, { fetch: answer('gone', 404), minBytes: 4 }), /could not be downloaded/);
   assert.deepEqual(fs.readdirSync(dir), []);
-  assert.equal(await downloadFirebase(dir, { fetch: answer('MZ program'), minBytes: 4 }), path.join(dir, 'firebase.exe'));
-  assert.deepEqual(fs.readdirSync(dir), ['firebase.exe']);
+  assert.equal(await downloadFirebase(dir, { fetch: answer('MZ program'), minBytes: 4 }), path.join(dir, 'firebase-cli.exe'));
+  assert.deepEqual(fs.readdirSync(dir), ['firebase-cli.exe']);
 });
