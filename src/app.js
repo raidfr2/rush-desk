@@ -5,9 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { FIELDS, GROUPS, clean } = require('./settings');
 const { cleanCell, cleanCarts } = require('./plan');
-const { renderPdf } = require('./pdf');
 const { ordersCsv, ordersTsv } = require('./csv');
-const { exportDays, exportHtml, appendLog, readLog, ymd } = require('./export');
 const { cleanList, parseProxy, probeProxy, randomProxy } = require('./proxy');
 const proxyUsage = require('./usage');
 const requests = require('./requests');
@@ -174,7 +172,7 @@ ${o.confirmation ? `<div class="code">${esc(o.confirmation)}</div>` : ''}
 </div></div></body></html>`;
 }
 
-function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, pdfProfileDir, pdfSaveDir = null, exportDir = null, exportConcurrency = 3, trace = () => {}, render = renderPdf, sync = null, updater = null, restart = () => {}, proxyProbe = (proxy) => probeProxy(proxy, { url: TT_API + '/id/v1/nonce', headers: appHeaders() }), inbox = null, counter = null, pages = null }) {
+function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, exportDir = null, trace = () => {}, sync = null, updater = null, restart = () => {}, proxyProbe = (proxy) => probeProxy(proxy, { url: TT_API + '/id/v1/nonce', headers: appHeaders() }), inbox = null, counter = null, pages = null }) {
   const namesFor = (b) => ({ ...(b.randomName === true ? randomName() : { firstName: b.firstName, lastName: b.lastName }), password: typeof b.password === 'string' ? b.password : '' });
   const emailsOf = (b) => [...new Set((Array.isArray(b.emails) ? b.emails : [b.email]).map((x) => String(x || '').trim()).filter(Boolean))];
   let proxyTest = null;   // { total, done, ok, running, results: [{ line, label, ok, ms, error }] } of the last proxy test
@@ -182,19 +180,24 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
   let loginJob = null;   // while automatic login runs: { total, done, ok, running }, shown at the top of the page
   const changed = () => { store.save(); engine.forget(); engine.kick(); };
   const liveHolds = () => Object.values(store.state.holds || {}).filter((h) => h && h.expiresAt > Date.now()).sort((a, b) => a.expiresAt - b.expiresAt);
-  // The orders the My shows check has loaded (it runs at start and when you open My shows). Copy, CSV and export use these,
+  // The orders the My shows check has loaded (it runs at start and when you open My shows). Copy and CSV use these,
   // so they do not ask TodayTix again.
   const checkedOrders = () => {
     const so = client.ordersSoFar ? client.ordersSoFar() : null;
     if (!so) throw new Error('Orders are not loaded yet. Open My shows, wait for it to finish, then try again.');
     return so.orders;
   };
+  // The pages still to publish: one for each ticket of these orders that has no public link.
+  const unlinkedPages = (orders) => {
+    const pages = [];
+    for (const o of orders) for (let t = 0; t < (o.barcodes?.length || 0); t++) if (!publisher.has(`${o.id}-${t}`)) pages.push({ key: `${o.id}-${t}`, html: ticketPage(o, t), label: ticketLabel(o, t) });
+    return pages;
+  };
   // The upcoming orders, sorted by show time, with their ticket links. Tickets with no public link yet get one first.
   async function sheetOrders(now) {
     const orders = checkedOrders();
     const upcoming = orders.filter((o) => o.at > now).sort((a, b) => a.at - b.at);
-    const missing = [];
-    for (const o of upcoming) for (let t = 0; t < (o.barcodes?.length || 0); t++) if (!publisher.has(`${o.id}-${t}`)) missing.push({ key: `${o.id}-${t}`, html: ticketPage(o, t), label: ticketLabel(o, t) });
+    const missing = unlinkedPages(upcoming);
     let linkError = null;
     if (missing.length) { try { await publisher.publish(missing); } catch (e) { linkError = e.message; trace('csv', 'Ticket links not published: ' + e.message); } }
     const linksFor = (o) => Array.from({ length: o.barcodes?.length || 0 }, (_, t) => publisher.url(`${o.id}-${t}`)).filter(Boolean);
@@ -210,82 +213,8 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     return { id, order, n: order.barcodes?.length || 1 };
   };
 
-  // The export runs in the background: the page starts it, then reads its progress from /api/export/status.
-  // Every failure is written to the Detailed log, so a problem can be read there.
-  let exportJob = null;
-  const runExport = async () => {
-    const job = exportJob;
-    const fail = (msg) => { job.running = false; job.error = msg; job.step = 'Failed'; trace('export', 'Export failed: ' + msg); };
-    try {
-      const now = Date.now();
-      const port = server.address().port;
-      job.step = 'Reading orders'; job.pct = 2;
-      const orders = checkedOrders();
-      // Only shows that have not started yet, and only orders not already exported before (the export log remembers them).
-      const doneIds = new Set(readLog(exportDir).flatMap((e) => e.done || []).map(String));
-      const upcoming = orders.filter((o) => o.at > now && !doneIds.has(String(o.id)));
-      if (!upcoming.length) { job.pct = 100; job.step = 'Nothing new to export'; job.running = false; trace('export', 'Export: nothing new (every upcoming order is already exported)'); return; }
-      job.orders = upcoming.length;
-      trace('export', `Export started: ${upcoming.length} upcoming order(s)`);
-      // Tickets that have no public link yet are published first, the same way new tickets are.
-      job.step = 'Publishing ticket links'; job.pct = 5;
-      const pages = [];
-      for (const o of upcoming) for (let t = 0; t < (o.barcodes?.length || 0); t++) {
-        const key = `${o.id}-${t}`;
-        if (!publisher.has(key)) pages.push({ key, html: ticketPage(o, t), label: ticketLabel(o, t) });
-      }
-      if (pages.length) {
-        try { await publisher.publish(pages); }
-        catch (e) { job.publishError = e.message; trace('export', 'Publishing ticket links failed: ' + e.message); }
-      }
-      // Every PDF is one job. Up to exportConcurrency run at once; each worker has its own browser profile,
-      // because two Edge windows cannot share one profile.
-      job.step = 'Making PDFs'; job.pct = 10;
-      const links = {}, failed = new Set(), jobsList = [];
-      for (const o of upcoming) {
-        const day = ymd(o.at), dir = path.join(exportDir, day, String(o.id));
-        const rel = (f) => `${day}/${o.id}/${f}`;
-        links[o.id] = { tickets: [], error: null };
-        try { fs.mkdirSync(dir, { recursive: true }); }
-        catch (e) { links[o.id].error = e.message; failed.add(o.id); trace('export', `Order ${o.id}: could not make folder: ${e.message}`); continue; }
-        const n = o.barcodes?.length || 0;
-        for (let t = 0; t < n; t++) jobsList.push({ o, dir, rel, t });
-      }
-      job.total = jobsList.length; job.done = 0;
-      const finishOne = () => { job.done++; job.pct = 10 + Math.round((80 * job.done) / Math.max(1, job.total)); };
-      const runJob = async (item, profileDir) => {
-        const L = links[item.o.id];
-        const what = `ticket ${item.t + 1}`;
-        try {
-          const pdf = await render(`http://127.0.0.1:${port}/ticket/${item.o.id}/${item.t}`, { profileDir });
-          fs.writeFileSync(path.join(item.dir, `ticket-${item.t + 1}.pdf`), pdf);
-          L.tickets[item.t] = { url: publisher.url(`${item.o.id}-${item.t}`), pdf: item.rel(`ticket-${item.t + 1}.pdf`) };
-        } catch (e) {
-          L.error = `${what}: ${e.message}`; failed.add(item.o.id);
-          trace('export', `Order ${item.o.id} (${item.o.show || 'show'}), ${what} failed: ${e.message}`);
-        }
-        finishOne();
-      };
-      let next = 0;
-      const worker = async (w) => { const profileDir = `${pdfProfileDir}-w${w}`; while (next < jobsList.length) await runJob(jobsList[next++], profileDir); };
-      await Promise.all(Array.from({ length: Math.min(exportConcurrency, jobsList.length) }, (_, w) => worker(w)));
-      for (const id of Object.keys(links)) links[id].tickets = Array.from(links[id].tickets, (x) => x || { url: null, pdf: null });
-      job.step = 'Writing the export page'; job.pct = 92;
-      const exported = Date.now();
-      const file = path.join(exportDir, `tickets-${new Date(exported).toISOString().slice(0, 16).replace(/[:T]/g, '-')}.html`);
-      job.errors = failed.size;
-      const done = upcoming.filter((o) => !failed.has(o.id)).map((o) => String(o.id));
-      const log = appendLog(exportDir, { at: exported, file: path.basename(file), orders: upcoming.length, errors: failed.size, publishError: job.publishError, done });
-      fs.writeFileSync(file, exportHtml({ days: exportDays(upcoming, exported), exported, links, log }));
-      job.file = file;
-      job.pct = 100; job.step = 'Done'; job.running = false;
-      trace('export', `Export done: ${upcoming.length} order(s), ${failed.size} with errors, page ${file}`);
-      openUrl('file:///' + encodeURI(file.replace(/\\/g, '/')));
-    } catch (e) { fail(e.message); }
-  };
   // Requests being made right now, by key. A second identical request is refused instead of starting again.
   const busy = new Set();
-  const madeFile = (file) => Boolean(file && pdfSaveDir && fs.existsSync(file));
   const openFile = (file) => openUrl('file:///' + encodeURI(file.replace(/\\/g, '/')));
   const routes = {
     'GET /api/state': () => ({
@@ -505,6 +434,18 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     // The open window says it is alive, and says goodbye when it is closed (see pages.js).
     'POST /api/page': (b) => { if (pages && /^[A-Za-z0-9_-]{1,40}$/.test(String(b.id))) (b.state === 'closing' ? pages.bye(b.id) : pages.beat(b.id)); return {}; },
     'POST /api/quit': () => { setTimeout(quit, 200); return {}; },
+    // A link for every upcoming ticket that has none yet, all in one publish.
+    'POST /api/ticket/share-all': async () => {
+      const now = Date.now();
+      const orders = checkedOrders().filter((o) => o.at > now);
+      if (busy.has('share-all')) return { made: 0, busy: true };
+      busy.add('share-all');
+      try {
+        const pages = unlinkedPages(orders);
+        if (pages.length) await publisher.publish(pages, { interactive: true });
+        return { made: pages.length };
+      } finally { busy.delete('share-all'); }
+    },
     'POST /api/ticket/share': async (b) => {
       const { id, order, n } = await ticketFor(b);
       const keys = Array.from({ length: n }, (_, t) => `${id}-${t}`);
@@ -518,29 +459,11 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       try {
         const pages = [];
         for (let t = 0; t < n; t++) pages.push({ key: `${id}-${t}`, html: ticketPage(order, t), label: ticketLabel(order, t) });
-        const urls = await publisher.publish(pages);
+        const urls = await publisher.publish(pages, { interactive: true });
         for (const url of urls) openUrl(url);
         return { opened: urls.length };
       } finally { busy.delete('share:' + id); }
     },
-    'POST /api/ticket/pdf': async (b) => {
-      const { id, n } = await ticketFor(b);
-      const files = Array.from({ length: n }, (_, t) => path.join(pdfSaveDir || '', `ticket-${id}-${t + 1}.pdf`));
-      if (files.every(madeFile)) { files.forEach(openFile); return { opened: n, existing: true, saved: pdfSaveDir }; }
-      if (busy.has('pdf:' + id)) return { opened: 0, busy: true, saved: pdfSaveDir };
-      const port = server.address().port;
-      for (let t = 0; t < n; t++) openUrl(`http://127.0.0.1:${port}/pdf/${id}/${t}`);
-      return { opened: n, saved: pdfSaveDir };
-    },
-    // Starts the export in the background and returns at once; the page follows it through /api/export/status.
-    'POST /api/export/tickets': async () => {
-      if (!exportDir) throw new Error('No export folder is set');
-      if (exportJob && exportJob.running) throw new Error('An export is already running');
-      exportJob = { running: true, pct: 0, step: 'Starting', done: 0, total: 0, orders: 0, errors: 0, file: null, error: null, publishError: null };
-      runExport();
-      return { started: true };
-    },
-    'GET /api/export/status': () => (exportJob ? { ...exportJob } : { running: false, pct: 0, step: '' }),
   };
 
   const server = http.createServer(async (req, res) => {
@@ -555,26 +478,6 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     if (req.headers.origin && !own.some((h) => req.headers.origin === 'http://' + h)) return send(403, { error: 'forbidden' });
     const url = new URL(req.url, 'http://' + req.headers.host);
     if (req.method === 'GET' && url.pathname === '/') return send(200, ui, 'text/html');
-    const pdfAt = req.method === 'GET' && /^\/pdf\/(\d+)\/(\d+)$/.exec(url.pathname);
-    if (pdfAt) {
-      const [, id, tAsked] = pdfAt;
-      const order = await orderById(id);
-      if (!order) return send(404, 'No such ticket', 'text/plain');
-      const n = order.barcodes?.length || 0;
-      const t = n ? Math.min(parseInt(tAsked, 10), n - 1) : 0;
-      if (busy.has('pdf:' + id)) return send(409, 'This ticket PDF is already being made', 'text/plain');
-      busy.add('pdf:' + id);
-      try {
-        const pdf = await render(`http://127.0.0.1:${port}/ticket/${id}/${t}`, { profileDir: pdfProfileDir });
-        // Keep a copy on this PC: the same file name each time, so a repeat replaces the older copy.
-        if (pdfSaveDir) {
-          fs.mkdirSync(pdfSaveDir, { recursive: true });
-          fs.writeFileSync(path.join(pdfSaveDir, `ticket-${id}-${t + 1}.pdf`), pdf);
-        }
-        res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="ticket-${id}-${t + 1}.pdf"`, 'Cache-Control': 'no-store' });
-        return res.end(pdf);
-      } catch (e) { return send(500, e.message, 'text/plain'); } finally { busy.delete('pdf:' + id); }
-    }
     if (req.method === 'GET' && /^\/ticket(?:\/|$)/.test(url.pathname)) {
       const seg = url.pathname.split('/').filter(Boolean);          // ['ticket', id, t?]
       const id = seg[1] || url.searchParams.get('id') || '';

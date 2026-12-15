@@ -8,7 +8,7 @@ function setup(deploy) {
   const dataDir = path.join(root, 'data');
   fs.mkdirSync(path.join(siteDir, 'public'), { recursive: true });   // the hosting folder has a public folder
   const calls = [];
-  const publisher = createPublisher({ siteDir, dataDir, siteUrl: 'https://example.test', deploy: async (dir, project) => { calls.push({ dir, project }); if (deploy) await deploy(); } });
+  const publisher = createPublisher({ ready: async () => {}, siteDir, dataDir, siteUrl: 'https://example.test', pull: async () => {}, deploy: async (dir, project) => { calls.push({ dir, project }); if (deploy) await deploy(); } });
   return { siteDir, dataDir, publisher, calls };
 }
 
@@ -59,24 +59,45 @@ test('publishNewTickets publishes only upcoming tickets that have no link yet', 
   assert.deepEqual(published, ['2-0', '2-1']);
 });
 
-test('without the hosting folder, publish says so clearly and writes nothing', async () => {
+test('a PC without the hosting folder gets one, and the live pages are brought down before anything is deployed', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-pub-'));
-  const siteDir = path.join(dataDir, 'missing-site');   // does not exist, like on another PC
+  const siteDir = path.join(dataDir, 'new-site');   // does not exist, like on another PC
+  const steps = [];
+  const pub = createPublisher({ ready: async () => {}, siteDir, dataDir, pull: async (o) => { steps.push('pull ' + (o.siteDir === siteDir)); }, deploy: async () => { steps.push('deploy'); } });
+  await pub.publish([{ key: 'k', html: '<head></head>x' }]);
+  assert.deepEqual(steps, ['pull true', 'deploy']);
+  const config = JSON.parse(fs.readFileSync(path.join(siteDir, 'firebase.json'), 'utf8'));
+  assert.equal(config.hosting.public, 'public');
+  assert.ok(config.hosting.headers[0].headers.some((h) => h.key === 'X-Robots-Tag'), 'the pages stay out of search engines');
+});
+
+test('if the live pages cannot be read, nothing is deployed, so no link sent earlier can disappear', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-pub-'));
   let deployed = false;
-  const pub = createPublisher({ siteDir, dataDir, deploy: async () => { deployed = true; } });
-  await assert.rejects(pub.publish([{ key: 'k', html: '<p>x</p>' }]), /Ticket links are not set up on this PC/);
+  const pub = createPublisher({ ready: async () => {}, siteDir: path.join(dataDir, 'site'), dataDir, pull: async () => { throw new Error('cannot read the site'); }, deploy: async () => { deployed = true; } });
+  await assert.rejects(pub.publish([{ key: 'k', html: '<head></head>' }]), /cannot read the site/);
   assert.equal(deployed, false);
-  assert.equal(fs.existsSync(siteDir), false, 'nothing is created');
+  assert.equal(pub.has('k'), false, 'no link is remembered for a page that never went online');
 });
 
 test('a new ticket link starts with its row and seat, and keeps a random part', async () => {
   const { createPublisher, slugOf } = require('../src/publish');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-seat-'));
   fs.mkdirSync(path.join(root, 'site', 'public'), { recursive: true });
-  const pub = createPublisher({ siteDir: path.join(root, 'site'), dataDir: path.join(root, 'data'), deploy: async () => {} });
+  const pub = createPublisher({ ready: async () => {}, siteDir: path.join(root, 'site'), dataDir: path.join(root, 'data'), pull: async () => {}, deploy: async () => {} });
   const [url] = await pub.publish([{ key: '9-0', html: '<html><head></head></html>', label: 'row A seat 4' }]);
   assert.match(url, /\/row-a-seat-4-[0-9a-f]{32}\/$/);
   assert.equal(pub.url('9-0'), url, 'the same ticket keeps its link');
   assert.equal(slugOf('row LL seat 13'), 'row-ll-seat-13');
   assert.equal(slugOf(''), '');
+});
+
+test('a sign-in that cannot reach the site starts a new sign-in when the person pressed Share', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-pub-'));
+  const asked = [];
+  const denied = Object.assign(new Error('cannot reach the site'), { auth: true });
+  const pub = createPublisher({ siteDir: path.join(dataDir, 'site'), dataDir, ready: async (o) => { asked.push(Boolean(o.again)); if (o.again) throw new Error('Setting up again'); }, pull: async () => { throw denied; }, deploy: async () => {} });
+  await assert.rejects(pub.publish([{ key: 'k', html: '<head></head>' }], { interactive: true }), /Setting up again/);
+  await assert.rejects(pub.publish([{ key: 'k', html: '<head></head>' }]), /cannot reach the site/);
+  assert.deepEqual(asked, [false, true, false]);
 });

@@ -52,11 +52,10 @@ const checkout = createCheckout({ settings, dataDir, authCookie: (accountId, min
 const engine = createEngine({ api: client, store, settings, checkout: (hold) => checkout.open(hold), log: (type, text) => store.log(type, text), trace });
 const ui = packed ? sea.getAsset('ui.html', 'utf8') : fs.readFileSync(path.join(root, 'ui', 'index.html'), 'utf8');
 const openUrl = (url) => spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-// Share puts a ticket on the Firebase site (its project folder is next to this app); Share as PDF prints in Edge/Chrome.
-const publisher = createPublisher({ siteDir: process.env.RD_TICKET_SITE || 'E:\\Bots\\tickets-hosting', dataDir });
-const pdfProfileDir = path.join(dataDir, 'pdf-browser');
-// Every PDF made from a ticket is also saved here, in Documents, so it can be found without the browser.
-const pdfSaveDir = path.join(os.homedir(), 'Documents', 'Rush Desk PDFs');
+// Share puts a ticket on the Firebase site (its project folder is next to this app).
+// The ticket site's folder. A PC that does not have the usual one gets its own, next to the app's data.
+const usualSite = 'E:\\Bots\\tickets-hosting';
+const publisher = createPublisher({ siteDir: process.env.RD_TICKET_SITE || (fs.existsSync(usualSite) ? usualSite : path.join(dataDir, 'tickets-hosting')), dataDir });
 const exportDir = path.join(os.homedir(), 'Documents', 'Rush Desk Exports');
 // Accounts follow you between PCs through Firebase; new releases on GitHub replace the exe by themselves.
 const sync = createSync({ store });
@@ -71,7 +70,7 @@ const restart = () => {
   engine.stop(); setTimeout(() => process.exit(0), 200);
 };
 const counter = createCounter({ dir: dataDir, client, settings, trace });
-const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, pdfProfileDir, pdfSaveDir, exportDir, trace, sync, updater, restart, inbox: createInbox({ dir: dataDir, trace }), counter, pages: createPageWatch({ quit: () => { note('window closed: quitting'); engine.stop(); process.exit(0); }, timer: !process.env.RD_KEEPALIVE }) });
+const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, exportDir, trace, sync, updater, restart, inbox: createInbox({ dir: dataDir, trace }), counter, pages: createPageWatch({ quit: () => { note('window closed: quitting'); engine.stop(); process.exit(0); }, timer: !process.env.RD_KEEPALIVE }) });
 
 /** Another Rush Desk is running on this port: ask it to quit. False when the port belongs to something else. */
 async function closeRunningCopy() {

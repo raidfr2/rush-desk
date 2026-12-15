@@ -20,28 +20,14 @@ function start(extra = {}) {
     publish: async (pages) => { published.push(...pages.map((p) => p.key)); return pages.map((p) => `https://pub.test/${p.key}/`); },
   };
   const client = { loggedIn: () => true, accounts: () => [], orders: async () => ({ orders: [order], errors: [] }), ordersSoFar: () => ({ orders: [order], running: false }) };
-  const saveDir = path.join(tmp(), 'PDFs');
-  const server = createApp({ store: openStore(tmp()), client, engine: { state: () => ({}) }, checkout: {}, ui: '', quit: () => {}, publisher, render: async () => Buffer.from('%PDF-1.4 d'), pdfSaveDir: saveDir, pdfProfileDir: path.join(tmp(), 'pb'), openUrl: (u) => opened.push(u) });
-  return { server, opened, published, saveDir };
+  const server = createApp({ store: openStore(tmp()), client, engine: { state: () => ({}) }, checkout: {}, ui: '', quit: () => {}, publisher });
+  return { server, opened, published };
 }
 const post = (port, route, body = { id: '31' }) => new Promise((resolve, reject) => {
   const req = http.request({ host: '127.0.0.1', port, path: '/api/' + route, method: 'POST', headers: { 'Content-Type': 'application/json' } }, (r) => { let t = ''; r.on('data', (d) => (t += d)); r.on('end', () => resolve(JSON.parse(t))); });
   req.on('error', reject); req.end(JSON.stringify(body));
 });
 
-
-test('a ticket PDF that is already made is not made again', async () => {
-  const { server, opened, saveDir } = start();
-  await new Promise((r) => server.listen(0, '127.0.0.1', r)); server.unref();
-  try {
-    fs.mkdirSync(saveDir, { recursive: true });
-    fs.writeFileSync(path.join(saveDir, 'ticket-31-1.pdf'), 'x');
-    const res = await post(server.address().port, 'ticket/pdf');
-    assert.equal(res.existing, true);
-    assert.equal(opened.length, 1);
-    assert.match(opened[0], /ticket-31-1\.pdf$/);
-  } finally { server.close(); }
-});
 
 test('a ticket link that is already published is not published again', async () => {
   const { server, published } = start({ has: (k) => k === '31-0' });

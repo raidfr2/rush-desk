@@ -147,7 +147,7 @@ async function api(route, body) {
   return j;
 }
 function toast(text) { const t = $('#toast'); t.textContent = text; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => (t.style.display = 'none'), 4000); }
-// Work that takes a while (publishing, making a PDF) shows as a card at the top, like the hold card. It can be minimized.
+// Work that takes a while (publishing) shows as a card at the top, like the hold card. It can be minimized.
 const jobs = new Map(); let jobSeq = 0, loginUi = null;   // loginUi: the job card of a running automatic login
 function jobsDraw() {
   $('#jobs').innerHTML = [...jobs.values()].map((j) => `<div class="card job ${j.state}${j.min ? ' min' : ''}">
@@ -170,25 +170,6 @@ function startJob(title, detail = 'Working…') {
   const update = (t, d) => { const j = jobs.get(id); if (!j || j.state !== 'running') return; Object.assign(j, { title: t, detail: d }); jobsDraw(); };
   const bar = (pct, step) => { const j = jobs.get(id); if (!j || j.state !== 'running') return; Object.assign(j, { pct, step }); jobsDraw(); };
   return { done: (d) => finish('done', d), fail: (d) => finish('failed', d), update, bar };
-}
-/** Starts the ticket export on the app and follows it: a progress bar with the percentage and the step, until it is done or fails. */
-async function exportRun() {
-  const job = startJob('Making ticket export', 'Starting…');
-  try { await api('export/tickets', {}); }
-  catch (e) { return job.fail(e.message); }
-  let lost = 0;
-  for (;;) {
-    await new Promise((r) => setTimeout(r, 700));
-    let st;
-    try { st = await api('export/status'); lost = 0; }
-    catch (e) { if (++lost >= 8) return job.fail('Lost contact with the app during the export (' + e.message + '). The export may still finish; the Detailed log says what happened.'); continue; }
-    job.bar(st.pct, st.step + (st.total ? ' · ' + st.done + ' of ' + st.total + ' PDFs' : '') + (st.errors ? ' · ' + st.errors + ' with errors' : ''));
-    if (!st.running) {
-      if (st.error) return job.fail(st.error + ' (details in the Detailed log)');
-      if (st.step === 'Nothing new to export') return job.done('Nothing new to export: every upcoming order is already exported.');
-      return job.done('Exported ' + st.orders + ' order(s)' + (st.errors ? ', ' + st.errors + ' with errors (details in the Detailed log)' : '') + '. The page opened.');
-    }
-  }
 }
 function jobRun(title, detail, work, doneText) {
   const job = startJob(title, detail);
@@ -484,7 +465,7 @@ function fillDefaults() {
 /** Tickets the accounts already own, fetched from TodayTix only when you press Check now. */
 let myOrders = null, checkingOrders = false, ordersJob = null;   // only the Check now button asks TodayTix
 const openTickets = new Set();            // upcoming orders whose ticket codes are unfolded
-const ticketsHead = () => `<div class="row"><h2>My shows</h2><div class="actions"><button data-a="copysheet">Copy for Sheets</button> <button data-a="csv">CSV</button> <button data-a="export">Export</button> <button data-a="orders" ${checkingOrders ? 'disabled' : ''}>Check now</button></div></div>
+const ticketsHead = () => `<div class="row"><h2>My shows</h2><div class="actions"><button data-a="shareall">Generate all links</button> <button data-a="copysheet">Copy for Sheets</button> <button data-a="csv">CSV</button> <button data-a="orders" ${checkingOrders ? 'disabled' : ''}>Check now</button></div></div>
   <p class="mut">Tickets your logged-in accounts already own, read from TodayTix. Nothing here is bought or changed.</p>`;
 async function ticketsView() {
   const mine = drawn;
@@ -525,7 +506,7 @@ function renderTickets(data = myOrders, note = '') {
     const seatsTxt = [`${o.seats} seat${o.seats === 1 ? '' : 's'}`, o.section && (o.section + (o.row ? ', row ' + o.row : '')), o.seatNumbers.length && 'seats ' + o.seatNumbers.join(', ')].filter(Boolean).join(' · ');
     return `<div class="card"><div class="row"><div><b>${esc(o.show)}</b> · ${esc(day(o.date))} ${esc(o.time.slice(0, 5))}
       <div class="mut">${esc(o.venue)}${o.venue ? ' · ' : ''}${esc(seatsTxt)}</div></div>
-      <div class="mut" style="text-align:right">${o.status === 'CHARGED' ? '<span class="ok">Paid</span>' : esc(o.status)}<br>Conf. ${esc(o.confirmation)}${upcoming ? `<br><button data-a="qr" data-id="${esc(o.id)}">${openTickets.has(o.id) ? 'Hide' : 'Show'}</button> <button data-a="share" data-id="${esc(o.id)}">Share</button> <button data-a="pdf" data-id="${esc(o.id)}">Share as PDF</button>` : ''}</div></div>
+      <div class="mut" style="text-align:right">${o.status === 'CHARGED' ? '<span class="ok">Paid</span>' : esc(o.status)}<br>Conf. ${esc(o.confirmation)}${upcoming ? `<br><button data-a="qr" data-id="${esc(o.id)}">${openTickets.has(o.id) ? 'Hide' : 'Show'}</button> <button data-a="share" data-id="${esc(o.id)}">Share</button>` : ''}</div></div>
       <div class="mut" style="font-size:12.5px">${esc(o.email)} · bought ${new Date(o.purchasedAt).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</div>${upcoming && openTickets.has(o.id) ? qrs(o) : ''}</div>`;
   };
   const up = all.filter((o) => o.at >= now), past = all.filter((o) => o.at < now).reverse();
@@ -761,8 +742,7 @@ document.addEventListener('click', (e) => {
   if (a === 'proxyusagereset') return act(async () => { await api('proxies/usage/reset', {}); S = await api('state'); proxyUsageDraw(); });
   if (a === 'orders') return act(async () => { if (checkingOrders) return; myOrders = null; checkingOrders = true; draw(); });
   if (a === 'share') return jobRun('Publishing ticket link', 'This takes about 30 seconds: the page is uploaded to Firebase.', () => api('ticket/share', { id }), (r) => (r.busy ? 'This ticket link is already being made.' : r.existing ? 'Opened the ticket link that was already made.' : r.opened > 1 ? `Opened ${r.opened} ticket links` : 'Opened the ticket link'));
-  if (a === 'pdf') return jobRun('Making PDF', 'The PDF opens in your browser and is saved to your PDF folder when it is ready.', () => api('ticket/pdf', { id }), (r) => r.busy ? 'This PDF is already being made.' : r.existing ? `Opened the PDF that was already made (in ${r.saved || 'your PDF folder'}).` : `${r.opened > 1 ? `${r.opened} PDFs` : 'PDF'} saved to ${r.saved || 'your PDF folder'}`);
-  if (a === 'export') return exportRun();
+  if (a === 'shareall') return jobRun('Generating ticket links', 'Every upcoming ticket without a link is uploaded to Firebase in one go.', () => api('ticket/share-all', {}), (r) => (r.busy ? 'Links are already being generated.' : r.made ? `Generated ${r.made} ticket link${r.made === 1 ? '' : 's'}` : 'Every upcoming ticket already has a link.'));
   if (a === 'copysheet') return act(async () => {
     const r = await api('orders/copy', {});
     if (!r.rows) return toast('No upcoming orders to copy.');
