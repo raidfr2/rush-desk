@@ -221,7 +221,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       loggedIn: client.loggedIn(), accounts: client.accounts(),
       plan: store.plan, settings: store.settings, fields: FIELDS, groups: GROUPS, holds: liveHolds(), done: store.state.done, fails: store.state.fails,
       ...engine.state(), wins: lottery ? lottery.list() : [], log: store.logs().slice(0, 80), now: Date.now(), stars: store.stars.ids, proxies: store.proxies, proxyUsage: proxyUsage.snapshot(),
-      orders: client.ordersProgress ? client.ordersProgress() : null, login: loginJob ? { ...loginJob } : null, proxyTest: proxyTestView(false), inbox: inbox ? inbox.status() : null, sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
+      orders: client.ordersProgress ? client.ordersProgress() : null, login: loginJob ? { ...loginJob } : null, proxyTest: proxyTestView(false), inbox: inbox ? inbox.status() : null, ticketKey: publisher?.keyInfo?.() || null, sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
     }),
     'GET /api/shows': async (_b, q) => ({ shows: await client.shows(q.get('city') || store.settings.city) }),
     'GET /api/lottery': async (_b, q) => ({ shows: await client.lottery(q.get('city') || store.settings.city) }),
@@ -444,6 +444,9 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     // The open window says it is alive, and says goodbye when it is closed (see pages.js).
     'POST /api/page': (b) => { if (pages && /^[A-Za-z0-9_-]{1,40}$/.test(String(b.id))) (b.state === 'closing' ? pages.bye(b.id) : pages.beat(b.id)); return {}; },
     'POST /api/quit': () => { setTimeout(quit, 200); return {}; },
+    // The service account key file chosen in Settings, so ticket links need no sign-in window.
+    'POST /api/ticket/key': async (b) => publisher.useKey(String(b.key || '')),
+    'POST /api/ticket/key/remove': () => { publisher.removeKey(); return {}; },
     // The answer says pending when the sign-in takes longer than a browser waits for one request; it still goes on.
     'POST /api/ticket/sign-in': async () => {
       let timer;

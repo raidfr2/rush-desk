@@ -2,6 +2,7 @@
 // The Firebase Hosting side of ticket links. A deploy replaces the WHOLE site with this PC's folder, so before one every live page
 // the folder does not have is brought down. Without that, a PC with a new or older folder would break links already sent.
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
@@ -68,8 +69,13 @@ function signInWindow(exe, again) {
  */
 function createSetup({ toolDir, find = () => findFirebase(toolDir), download = () => downloadFirebase(toolDir), signIn = signInWindow, isSignedIn = signedIn }) {
   let running = null, failed = '';
-  return async function ready({ interactive = false, again = false, why = '', wait = false } = {}) {
+  return async function ready({ interactive = false, again = false, why = '', wait = false, keyed = false } = {}) {
     const exe = find();
+    if (keyed) {   // a key file signs in by itself: only the tool is needed
+      if (exe) return exe;
+      if (!interactive) throw new Error('Ticket links need the Firebase tool. Press Share on a ticket once to download it.');
+      return download();
+    }
     if (!again && exe && isSignedIn()) return exe;
     if (!interactive) throw new Error('Ticket links are not set up on this PC yet. Press Share on a ticket once to set them up.');
     const last = failed;
@@ -91,6 +97,22 @@ function createSetup({ toolDir, find = () => findFirebase(toolDir), download = (
   };
 }
 
+/** The access token of a service account key (the JSON file from Google Cloud): a signed request, no window. */
+async function serviceToken(key, { fetch = globalThis.fetch, now = Date.now } = {}) {
+  const url = 'https://oauth2.googleapis.com/token';   // fixed here: the key is never sent where the file says
+  const part = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const at = Math.floor(now() / 1000);
+  const body = part({ alg: 'RS256', typ: 'JWT' }) + '.' + part({ iss: key.client_email, scope: 'https://www.googleapis.com/auth/cloud-platform', aud: url, iat: at, exp: at + 3600 });
+  let signature;
+  try { signature = crypto.sign('RSA-SHA256', Buffer.from(body), key.private_key).toString('base64url'); }
+  catch { throw new Error('The private key in this file cannot be read.'); }
+  const r = await fetch(url, { method: 'POST', body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: body + '.' + signature }), signal: AbortSignal.timeout(30000) })
+    .catch((e) => { throw new Error(`Cannot reach Google to check the key (${e.cause?.code || e.message}). Try again.`); });
+  const answer = await r.json().catch(() => ({}));
+  if (!r.ok || !answer.access_token) throw new Error(`Google refused this key (${answer.error || r.status}). It may have been deleted, or this PC's clock is wrong.`);
+  return answer.access_token;
+}
+
 /** Make the hosting folder when this PC has none. */
 function ensureSite(siteDir) {
   fs.mkdirSync(path.join(siteDir, 'public'), { recursive: true });
@@ -99,10 +121,10 @@ function ensureSite(siteDir) {
 }
 
 /** Run the Firebase command-line tool. */
-function runFirebase(args, cwd, exe = 'firebase') {
+function runFirebase(args, cwd, exe = 'firebase', env = process.env) {
   const direct = /\.exe$/i.test(exe);
   return new Promise((resolve, reject) => {
-    execFile(direct ? exe : 'cmd', direct ? args : ['/c', exe, ...args], { cwd, windowsHide: true, timeout: 300000 }, (err, stdout, stderr) => {
+    execFile(direct ? exe : 'cmd', direct ? args : ['/c', exe, ...args], { cwd, env, windowsHide: true, timeout: 300000 }, (err, stdout, stderr) => {
       if (!err) return resolve();
       const said = String(stderr || stdout || err.message).trim();
       if (/not recognized|command not found|firebase login|authentication|credentials/i.test(said)) return reject(authError(SETUP));
@@ -162,4 +184,4 @@ async function pullLivePages({ siteDir, site, siteUrl, token = cliToken, fetch =
   return missing.length;
 }
 
-module.exports = { ensureSite, runFirebase, cliToken, pullLivePages, createSetup, findFirebase, downloadFirebase };
+module.exports = { ensureSite, runFirebase, cliToken, serviceToken, pullLivePages, createSetup, findFirebase, downloadFirebase };

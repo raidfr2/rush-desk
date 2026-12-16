@@ -114,3 +114,42 @@ test('signing in opens a new sign-in and then checks that the account reaches th
   denied = true;
   await assert.rejects(publisher.signIn(), /403/);
 });
+
+const crypto = require('node:crypto');
+const privateKey = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+const keyText = (more = {}) => JSON.stringify({ type: 'service_account', project_id: 'tickets-3637b', client_email: 'links@tickets-3637b.iam.gserviceaccount.com', private_key: privateKey, ...more });
+
+function keyed({ denied = false } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-key-'));
+  const did = { ready: [], pull: [], deploy: [] };
+  const state = { denied };
+  const make = () => createPublisher({ siteDir: path.join(root, 'site'), dataDir: path.join(root, 'data'), siteUrl: 'https://example.test',
+    ready: async (o) => { did.ready.push(o); return 'firebase.exe'; },
+    pull: async (o) => { did.pull.push(o.key?.client_email); if (state.denied) throw Object.assign(new Error('403'), { auth: true }); },
+    deploy: async (dir, project, exe, env) => { did.deploy.push(env); } });
+  return { dataDir: path.join(root, 'data'), did, state, make, publisher: make() };
+}
+
+test('a chosen key file is checked against the site, kept, and used to publish without any sign-in', async () => {
+  const { publisher, did, dataDir, make } = keyed();
+  assert.equal(publisher.keyInfo(), null);
+  assert.deepEqual(await publisher.useKey(keyText()), { email: 'links@tickets-3637b.iam.gserviceaccount.com' });
+  assert.equal(did.pull[0], 'links@tickets-3637b.iam.gserviceaccount.com');
+  assert.deepEqual(make().keyInfo(), { email: 'links@tickets-3637b.iam.gserviceaccount.com' });   // still there after a restart
+  await publisher.publish([{ key: '1-0', html: '<head></head>' }], { interactive: true });
+  assert.deepEqual(did.ready.at(-1), { interactive: true, keyed: true });
+  assert.equal(did.deploy[0].GOOGLE_APPLICATION_CREDENTIALS, path.join(dataDir, 'ticket-key.json'));
+  assert.ok(did.deploy[0].XDG_CONFIG_HOME.startsWith(dataDir), 'a Google sign-in on this PC must not take over');
+  publisher.removeKey();
+  assert.equal(publisher.keyInfo(), null);
+});
+
+test('a wrong file or a key without access is refused and not kept', async () => {
+  const { publisher, state } = keyed({ denied: true });
+  await assert.rejects(publisher.useKey('not json'), /not a service account key/);
+  await assert.rejects(publisher.useKey(keyText({ type: 'authorized_user' })), /not a service account key/);
+  await assert.rejects(publisher.useKey(keyText({ project_id: 'other' })), /other/);
+  await assert.rejects(publisher.useKey(keyText()), /Firebase Hosting Admin/);
+  assert.equal(publisher.keyInfo(), null);
+  state.denied = false;
+});

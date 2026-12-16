@@ -357,3 +357,15 @@ test('the sign-in button asks the publisher to sign in', async () => {
   assert.equal(asked, 1);
   s.close();
 });
+
+test('the key file from Settings is passed to the publisher, and only its e-mail is shown', async () => {
+  const got = [];
+  let info = null;
+  const publisher = { keyInfo: () => info, useKey: async (t) => { got.push(t); return (info = { email: 'a@b' }); }, removeKey: () => { info = null; } };
+  const s = await start({ publisher });
+  assert.deepEqual((await s.req('POST', '/api/ticket/key', { key: '{"private_key":"secret"}' })).json, { email: 'a@b' });
+  assert.deepEqual(got, ['{"private_key":"secret"}']);
+  await s.req('POST', '/api/ticket/key/remove', {});
+  assert.equal(info, null);
+  s.close();
+});

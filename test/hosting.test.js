@@ -1,6 +1,6 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
-const { pullLivePages, cliToken, createSetup, findFirebase, downloadFirebase } = require('../src/hosting');
+const { pullLivePages, cliToken, serviceToken, createSetup, findFirebase, downloadFirebase } = require('../src/hosting');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'rd-host-'));
 const json = (body) => new Response(JSON.stringify(body), { status: 200 });
@@ -115,4 +115,28 @@ test('with wait, the sign-in button gets the tool once the sign-in is done, or w
   assert.deepEqual(good.state.did, ['sign in firebase.exe again']);
   const failed = pc({ tool: 'firebase.exe', signInFails: true });
   await assert.rejects(failed.ready({ interactive: true, again: true, wait: true }), /not completed/);
+});
+
+test('a service account key is traded for an access token with a signed request', async () => {
+  const crypto = require('node:crypto');
+  const pair = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const key = { client_email: 'a@b.iam.gserviceaccount.com', private_key: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }) };
+  let sent;
+  const token = await serviceToken(key, { fetch: async (url, o) => { sent = { url, body: new URLSearchParams(o.body) }; return new Response(JSON.stringify({ access_token: 'tok' })); } });
+  assert.equal(token, 'tok');
+  assert.equal(sent.url, 'https://oauth2.googleapis.com/token');
+  const [head, claims, signature] = sent.body.get('assertion').split('.');
+  assert.ok(crypto.verify('RSA-SHA256', Buffer.from(head + '.' + claims), pair.publicKey, Buffer.from(signature, 'base64url')));
+  assert.equal(JSON.parse(Buffer.from(claims, 'base64url')).iss, key.client_email);
+  await assert.rejects(serviceToken(key, { fetch: async () => new Response('{"error":"invalid_grant"}', { status: 400 }) }), /refused this key/);
+});
+
+test('with a key, the tool is enough: no sign-in is asked for', async () => {
+  const has = pc({ tool: 'firebase.exe' });
+  assert.equal(await has.ready({ keyed: true }), 'firebase.exe');
+  assert.deepEqual(has.state.did, []);
+  const none = pc({});
+  await assert.rejects(none.ready({ keyed: true }), /Press Share/);
+  assert.equal(await none.ready({ keyed: true, interactive: true }), 'firebase.exe');
+  assert.deepEqual(none.state.did, ['download']);
 });
