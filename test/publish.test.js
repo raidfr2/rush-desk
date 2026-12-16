@@ -101,3 +101,16 @@ test('a sign-in that cannot reach the site starts a new sign-in when the person 
   await assert.rejects(pub.publish([{ key: 'k', html: '<head></head>' }]), /cannot reach the site/);
   assert.deepEqual(asked, [false, true, false]);
 });
+
+test('signing in opens a new sign-in and then checks that the account reaches the ticket site', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-publish-'));
+  const did = [];
+  let denied = false;
+  const publisher = createPublisher({ siteDir: path.join(root, 'site'), dataDir: path.join(root, 'data'),
+    ready: async (o) => { did.push(o); return 'firebase.exe'; }, pull: async () => { if (denied) throw new Error('Cannot read the ticket site (403)'); did.push('pull'); },
+    deploy: async () => { did.push('deploy'); } });
+  await publisher.signIn();
+  assert.deepEqual(did, [{ interactive: true, again: true, wait: true }, 'pull']);   // nothing is published
+  denied = true;
+  await assert.rejects(publisher.signIn(), /403/);
+});

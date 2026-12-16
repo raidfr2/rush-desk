@@ -17,6 +17,7 @@ const { createUpdater } = require('./update');
 const { createInbox } = require('./aycd');
 const { createCounter } = require('./counter');
 const { createPageWatch } = require('./pages');
+const { createLottery } = require('./lottery');
 
 const packed = sea.isSea();
 const root = packed ? path.dirname(process.execPath) : path.join(__dirname, '..');
@@ -70,7 +71,8 @@ const restart = () => {
   engine.stop(); setTimeout(() => process.exit(0), 200);
 };
 const counter = createCounter({ dir: dataDir, client, settings, trace });
-const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, exportDir, trace, sync, updater, restart, inbox: createInbox({ dir: dataDir, trace }), counter, pages: createPageWatch({ quit: () => { note('window closed: quitting'); engine.stop(); process.exit(0); }, timer: !process.env.RD_KEEPALIVE }) });
+const lottery = createLottery({ store, pool: client, log: (type, text) => store.log(type, text), trace });
+const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, exportDir, trace, sync, updater, restart, inbox: createInbox({ dir: dataDir, trace }), counter, lottery, pages: createPageWatch({ quit: () => { note('window closed: quitting'); engine.stop(); process.exit(0); }, timer: !process.env.RD_KEEPALIVE }) });
 
 /** Another Rush Desk is running on this port: ask it to quit. False when the port belongs to something else. */
 async function closeRunningCopy() {
@@ -95,6 +97,10 @@ server.listen(PORT, '127.0.0.1', () => {
   checkout.ensureChrome().then((c) => { if (c.installed) note('Chrome was missing: installed at ' + c.exe); }, (e) => note('chrome: ' + e.message));
   const pull = () => sync.pull().then((changed) => { if (changed) { note('accounts updated from the cloud'); engine.forget(); engine.kick(); } });
   pull(); setInterval(pull, 5 * 60e3).unref();
+  // Lottery wins: every active account's entries, soon after start and then again a minute after each check.
+  // The next check starts a minute after the last one ends, so two never overlap.
+  const lotteryCheck = () => lottery.check().catch((e) => note('lottery: ' + e.message)).finally(() => setTimeout(lotteryCheck, 60e3).unref());
+  setTimeout(lotteryCheck, 15e3).unref();
   const count = () => counter.tick().catch((e) => note('counter: ' + e.message));
   setTimeout(count, 20e3).unref(); setInterval(count, 15e3).unref();
   const update = () => updater.check().then((s) => { if (s.error) note('update: ' + s.error); else if (s.ready) note('update ' + s.latest + ' installed, starts on next launch'); });

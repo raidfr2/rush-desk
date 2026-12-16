@@ -333,3 +333,27 @@ test('a show keeps its own request multiplier, and "From Settings" clears it', a
   assert.equal('multiplier' in s.store.plan.shows['5'], false);
   s.close();
 });
+
+test('a lottery win continues to checkout on its TodayTix show page, and can be dismissed', async () => {
+  const opened = [];
+  const store = openStore(tmp());
+  const lottery = { get: (k) => (k === 'a1:9' ? { key: 'a1:9', accountId: 'a1', pageUrl: 'https://www.todaytix.com/x/nyc/shows/13709' } : k === 'a1:none' ? { key: 'a1:none', accountId: 'a1', pageUrl: '' } : null), list: () => [], dismiss: (k) => opened.push(['dismiss', k]) };
+  const s = await start({ checkout: { open: async (h) => opened.push(h), visit: async () => {}, profile: () => 'P' }, lottery });
+  try {
+    assert.equal((await s.req('POST', '/api/win/checkout', { key: 'nope' })).status, 400);
+    assert.equal((await s.req('POST', '/api/win/checkout', { key: 'a1:none' })).status, 400);
+    assert.equal(opened.length, 0);
+    assert.equal((await s.req('POST', '/api/win/checkout', { key: 'a1:9' })).status, 200);
+    assert.deepEqual(opened, [{ accountId: 'a1', url: 'https://www.todaytix.com/x/nyc/shows/13709', proxy: null }]);
+    assert.equal((await s.req('POST', '/api/win/dismiss', { key: 'a1:9' })).status, 200);
+    assert.deepEqual(opened[1], ['dismiss', 'a1:9']);
+  } finally { s.close(); }
+});
+
+test('the sign-in button asks the publisher to sign in', async () => {
+  let asked = 0;
+  const s = await start({ publisher: { signIn: async () => { asked++; } } });
+  assert.deepEqual((await s.req('POST', '/api/ticket/sign-in', {})).json, { pending: false });
+  assert.equal(asked, 1);
+  s.close();
+});

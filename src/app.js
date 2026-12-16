@@ -172,7 +172,7 @@ ${o.confirmation ? `<div class="code">${esc(o.confirmation)}</div>` : ''}
 </div></div></body></html>`;
 }
 
-function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, exportDir = null, trace = () => {}, sync = null, updater = null, restart = () => {}, proxyProbe = (proxy) => probeProxy(proxy, { url: TT_API + '/id/v1/nonce', headers: appHeaders() }), inbox = null, counter = null, pages = null }) {
+function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, exportDir = null, trace = () => {}, sync = null, updater = null, restart = () => {}, proxyProbe = (proxy) => probeProxy(proxy, { url: TT_API + '/id/v1/nonce', headers: appHeaders() }), inbox = null, counter = null, pages = null, lottery = null }) {
   const namesFor = (b) => ({ ...(b.randomName === true ? randomName() : { firstName: b.firstName, lastName: b.lastName }), password: typeof b.password === 'string' ? b.password : '' });
   const emailsOf = (b) => [...new Set((Array.isArray(b.emails) ? b.emails : [b.email]).map((x) => String(x || '').trim()).filter(Boolean))];
   let proxyTest = null;   // { total, done, ok, running, results: [{ line, label, ok, ms, error }] } of the last proxy test
@@ -220,7 +220,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     'GET /api/state': () => ({
       loggedIn: client.loggedIn(), accounts: client.accounts(),
       plan: store.plan, settings: store.settings, fields: FIELDS, groups: GROUPS, holds: liveHolds(), done: store.state.done, fails: store.state.fails,
-      ...engine.state(), log: store.logs().slice(0, 80), now: Date.now(), stars: store.stars.ids, proxies: store.proxies, proxyUsage: proxyUsage.snapshot(),
+      ...engine.state(), wins: lottery ? lottery.list() : [], log: store.logs().slice(0, 80), now: Date.now(), stars: store.stars.ids, proxies: store.proxies, proxyUsage: proxyUsage.snapshot(),
       orders: client.ordersProgress ? client.ordersProgress() : null, login: loginJob ? { ...loginJob } : null, proxyTest: proxyTestView(false), inbox: inbox ? inbox.status() : null, sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
     }),
     'GET /api/shows': async (_b, q) => ({ shows: await client.shows(q.get('city') || store.settings.city) }),
@@ -421,6 +421,16 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       return { hold };
     },
     'POST /api/hold/finish': async (b) => { await engine.finishHold(String(b.accountId || '')); engine.kick(); return {}; },
+    // A lottery win: Chrome opens the show's TodayTix page signed in as the account that won, to continue to checkout.
+    'POST /api/win/checkout': async (b) => {
+      const win = lottery && lottery.get(String(b.key || ''));
+      if (!win) throw new Error('That win is no longer listed');
+      if (!client.accounts().some((a) => a.id === win.accountId)) throw new Error('That account is no longer here');
+      if (!win.pageUrl) throw new Error('TodayTix gave no page for this show. Open it from the TodayTix app.');
+      await checkout.open({ accountId: win.accountId, url: win.pageUrl, proxy: null });
+      return {};
+    },
+    'POST /api/win/dismiss': (b) => { if (lottery) { lottery.dismiss(String(b.key || '')); changed(); } return {}; },
     'POST /api/hold/open': async (b) => {
       const hold = store.state.holds?.[String(b.accountId || '')] || liveHolds()[0];
       if (!hold) throw new Error('There is no hold');
@@ -434,6 +444,13 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     // The open window says it is alive, and says goodbye when it is closed (see pages.js).
     'POST /api/page': (b) => { if (pages && /^[A-Za-z0-9_-]{1,40}$/.test(String(b.id))) (b.state === 'closing' ? pages.bye(b.id) : pages.beat(b.id)); return {}; },
     'POST /api/quit': () => { setTimeout(quit, 200); return {}; },
+    // The answer says pending when the sign-in takes longer than a browser waits for one request; it still goes on.
+    'POST /api/ticket/sign-in': async () => {
+      let timer;
+      const late = new Promise((resolve) => { timer = setTimeout(resolve, 240000, true); });
+      try { return { pending: Boolean(await Promise.race([publisher.signIn().then(() => false), late])) }; }
+      finally { clearTimeout(timer); }
+    },
     // A link for every upcoming ticket that has none yet, all in one publish.
     'POST /api/ticket/share-all': async () => {
       const now = Date.now();

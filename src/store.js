@@ -25,12 +25,13 @@ function normalizeAccount(a) {
 
 /** Progress state, all keyed by account id so every account holds its own cart, done list and failures. */
 function normalizeState(st = {}) {
-  const state = { done: {}, fails: {}, holds: {}, carts: {} };
+  const state = { done: {}, fails: {}, holds: {}, carts: {}, wins: {} };
   // Old single-account shapes had showtime/cart keys with boolean/number values; new shapes nest per account id.
   for (const [id, v] of Object.entries(st.done || {})) if (v && typeof v === 'object') state.done[id] = { ...v };
   for (const [id, v] of Object.entries(st.fails || {})) if (v && typeof v === 'object') state.fails[id] = { ...v };
   for (const [id, v] of Object.entries(st.carts || {})) if (v && typeof v === 'object') state.carts[id] = { ...v };
   for (const [id, h] of Object.entries(st.holds || {})) if (h && typeof h === 'object' && h.accountId) state.holds[String(h.accountId)] = h;
+  for (const [key, w] of Object.entries(st.wins || {})) if (w && typeof w === 'object' && w.accountId) state.wins[key] = w;
   return state;
 }
 

@@ -51,13 +51,21 @@ function createPublisher({ siteDir, dataDir, project = 'tickets-3637b', siteUrl 
     return run;
   }
 
+  /** The Sign in button: a new Google sign-in, then a check that this account can read the ticket site. Publishes nothing. */
+  async function signIn() {
+    const exe = await ready({ interactive: true, again: true, wait: true });
+    const check = queue.then(() => { ensureSite(siteDir); return pull({ siteDir, site: project, siteUrl, exe }); });
+    queue = check.catch(() => {});
+    await check;
+  }
+
   /** True when this ticket already has a public link (it was published before). */
   const has = (key) => Boolean(readRegistry()[key]);
 
   /** The public link of a ticket that was published before, or null. */
   const url = (key) => { const r = readRegistry()[key]; return r ? siteUrl + "/" + r + "/" : null; };
 
-  return { publish, has, url };
+  return { publish, signIn, has, url };
 }
 
 module.exports = { createPublisher, slugOf };

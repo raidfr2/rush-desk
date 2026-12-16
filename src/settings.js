@@ -8,6 +8,7 @@ const GROUPS = [
   { name: 'Limits', help: 'When a performance should be left alone.' },
   { name: 'Checkout', help: 'What happens the moment a hold lands.' },
   { name: 'Login', help: 'Adding accounts on the Accounts tab.' },
+  { name: 'Lottery', help: 'Entering a lottery with many accounts: the requests are spread out, not sent all at once.' },
   { name: 'Gift cards', help: 'The Gift cards tab: opening Chrome signed in to make a basket.' },
 ];
 
@@ -31,6 +32,8 @@ const FIELDS = [
   { key: 'sound', type: 'toggle', def: true, group: 'Checkout', label: 'Play a sound on a hold', help: 'A short beep in this window.' },
   { key: 'loginAtOnce', type: 'number', def: 4, unit: '', group: 'Login', label: 'Logins at the same time', help: 'How many e-mails are logged in at once when you use the AYCD Inbox key. Higher is faster but asks TodayTix and AYCD more at once. 0 counts as 1.' },
   { key: 'ordersAtOnce', type: 'number', def: 30, unit: '', group: 'Login', label: 'Accounts checked at the same time (My shows)', help: 'How many accounts the My shows tab reads at once, each through its own proxy. Higher is faster. 0 counts as 1.' },
+  { key: 'lotteryGapMinMs', type: 'number', def: 1000, unit: 'ms', group: 'Lottery', label: 'Shortest wait between accounts entering', help: 'Each account enters after a random wait between the shortest and longest value below. 0 = no wait.' },
+  { key: 'lotteryGapMaxMs', type: 'number', def: 4000, unit: 'ms', group: 'Lottery', label: 'Longest wait between accounts entering', help: 'With 100 accounts and the defaults, entering takes about 4 minutes. The accounts go one after another, never at the same moment.' },
   { key: 'giftRandomProxy', type: 'toggle', def: true, group: 'Gift cards', label: 'Open signed-in browsers with a random proxy', help: 'The Open TodayTix in Chrome button and the Login page button on Accounts pick one of your saved proxies at random. Off = no proxy.' },
   { key: 'chromePath', type: 'text', def: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', group: 'Checkout', label: 'Chrome program', help: 'Full path to chrome.exe. Corrected by itself when wrong, and Chrome is installed if missing. Used by checkout and the Login page button.' },
 ];

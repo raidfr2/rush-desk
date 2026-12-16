@@ -145,3 +145,18 @@ test('each account enters the lottery under its own name, with its own random ph
   for (const phone of Object.values(byName)) assert.match(phone, /^[2-9]\d{2}[2-9]\d{2}\d{4}$/, phone);
   assert.notEqual(bodies[0].body.phone, bodies[1].body.phone);
 });
+
+test('lottery entries go one account at a time, with a wait between them from Settings', async () => {
+  const stamps = [];
+  const net = async (url) => { if (String(url).includes('lotteryEntries')) stamps.push(Date.now()); return { status: 200, text: async () => '{}' }; };
+  const accounts = [1, 2, 3].map((i) => acc({ id: 'x' + i, email: i + '@b.c', name: 'N' + i, customerId: 'c' + i }));
+  const store = { accounts, save() {} };
+  const pool = createPool({ store, settings: () => ({ requestTimeoutMs: 5000, lotteryGapMinMs: 80, lotteryGapMaxMs: 120 }), fetch: net });
+  const results = await pool.enterLottery({ showtimeIds: ['1'], numSeats: 2 }, undefined);
+  assert.equal(results.filter((r) => r.ok).length, 3);
+  assert.equal(stamps.length, 3);
+  for (let i = 1; i < 3; i++) {
+    const gap = stamps[i] - stamps[i - 1];
+    assert.ok(gap >= 78 && gap < 400, `gap ${gap} ms`);   // within the range, with some timer slack
+  }
+});

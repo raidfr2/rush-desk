@@ -108,3 +108,11 @@ test('only a whole program is kept after the download', async () => {
   assert.equal(await downloadFirebase(dir, { fetch: answer('MZ program'), minBytes: 4 }), path.join(dir, 'firebase-cli.exe'));
   assert.deepEqual(fs.readdirSync(dir), ['firebase-cli.exe']);
 });
+
+test('with wait, the sign-in button gets the tool once the sign-in is done, or why it failed', async () => {
+  const good = pc({ tool: 'firebase.exe', signedIn: true });
+  assert.equal(await good.ready({ interactive: true, again: true, wait: true }), 'firebase.exe');
+  assert.deepEqual(good.state.did, ['sign in firebase.exe again']);
+  const failed = pc({ tool: 'firebase.exe', signInFails: true });
+  await assert.rejects(failed.ready({ interactive: true, again: true, wait: true }), /not completed/);
+});

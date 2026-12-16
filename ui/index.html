@@ -14,7 +14,8 @@ header b{font-size:15px}
 .updbar{background:var(--acc);color:#fff;padding:9px 28px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 .updbar button{background:#fff;color:#111;border:0}
 nav{display:flex;gap:2px}
-nav button{border:0;background:none;color:var(--mut);padding:6px 12px;border-radius:6px}
+nav button{border:0;background:none;color:var(--mut);padding:6px 12px;border-radius:6px;display:inline-flex;align-items:center;gap:6px}
+nav .ico{font-size:15px;line-height:1}
 nav button.on{color:var(--text);background:var(--card);box-shadow:0 0 0 1px var(--line)}
 #status{margin-left:auto;color:var(--mut);display:flex;gap:14px;align-items:center}
 main{max-width:980px;margin:0 auto;padding:24px 28px 60px}
@@ -112,6 +113,8 @@ button.ghost:hover{color:var(--text)}
 .dropped .tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:8px}
 .dropped .tile{background:var(--bg);border-radius:10px;padding:10px}
 .dropped svg .ax{fill:var(--text);opacity:.8;font-size:11px}
+.chart svg .ax{fill:var(--mut);font-size:12px}
+.chart svg .val{fill:var(--text);font-size:11px}
 .dropped svg .grid{stroke:var(--line);stroke-width:1}
 .dropped table{width:100%;font-size:12px;border-collapse:collapse;margin-top:6px}
 .dropped td,.dropped th{padding:3px 6px;text-align:left;border-bottom:1px solid var(--line)}
@@ -127,7 +130,7 @@ button.ghost:hover{color:var(--text)}
 <script>
 const $ = (s) => document.querySelector(s);
 const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-let S = null, tab = 'plan', query = '', seenHolds = new Set(), skew = 0, loginStep = 1, loginRows = [], drawn = 0;   // loginRows: [{ email, error, code }] waiting for a code
+let S = null, tab = 'plan', query = '', seenHolds = new Set(), seenWins = null, skew = 0, loginStep = 1, loginRows = [], drawn = 0;   // loginRows: [{ email, error, code }] waiting for a code
 let paused = false;                      // detailed log frozen for reading
 let showCache = {};                      // show list per city
 const closedShows = new Set();           // every show is unfolded; these were folded by hand
@@ -204,18 +207,24 @@ async function refreshOnce() {
   skew = S.now - Date.now();
   const hs = S.holds || [];
   for (const h of hs) if (!seenHolds.has(h.holdId) && S.settings.sound) beep();
+  const ws = S.wins || [];
+  if (seenWins && ws.some((w) => !seenWins.has(w.key))) { if (S.settings.sound) beep(); toast('A lottery win came in: see Won lottery'); }
+  seenWins = new Set(ws.map((w) => w.key));
   seenHolds = new Set(hs.map((h) => h.holdId));
   if (loginUi && S.login) loginUi.job.update(`Logging in ${S.login.done}/${S.login.total}`, `${S.login.ok} added${S.login.running ? `, ${S.login.running} in progress right now` : ''}. Asking for each code and reading it from the mailbox.`);
   if (tab === 'proxies') { proxyTestDraw(); proxyUsageDraw(); }
   header(); holdCard();
+  if (tab === 'won') wonView();
   if (tab === 'log') logView();
   if (tab === 'requests') requestsDraw();
   if (tab === 'counter' && counterAt && Date.now() - counterAt > 30e3) counterLoad();
   if (tab === 'detail') { nextLine(); if (!paused) await detailLines(); }
 }
 function header() {
-  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['lottery', 'Lottery'], ['counter', 'Counter'], ['requests', 'Requests'], ['gift', 'Gift cards'], ['accounts', 'Accounts' + ((S.accounts || []).length ? ` (${S.accounts.length})` : '')]];
-  render($('#nav'), tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join(''));
+  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['lottery', 'Lottery'], ['won', 'Won lottery'], ['counter', 'Counter'], ['requests', 'Requests'], ['gift', 'Gift cards'], ['accounts', 'Accounts' + ((S.accounts || []).length ? ` (${S.accounts.length})` : '')]];
+  // One icon per tab, before its name.
+  const icons = { plan: '📋', shows: '🎭', tickets: '🎟️', settings: '⚙️', proxies: '🌐', log: '📜', detail: '🔍', lottery: '🎰', won: '🏆', counter: '🔢', requests: '📡', gift: '🎁', accounts: '👤' };
+  render($('#nav'), tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}"><span class="ico" aria-hidden="true">${icons[k] || '•'}</span>${l}</button>`).join(''));
   render($('#headline'), esc(S.headline));
   const up = S.update && S.update.ready ? `<span class="mut">Version ${esc(S.update.latest)} is installed.</span> <button data-a="restart" class="pri">Restart to use it</button> ` : '';
   const u = S.update;
@@ -234,7 +243,7 @@ function holdCard() {
 function tickCounts() { document.querySelectorAll('#hold .count').forEach((el) => { el.textContent = left(Number(el.dataset.expires) - Date.now() - skew); }); }
 
 function go(next) { tab = next; draw(); header(); }
-function draw() { drawn++; lastHtml.delete($('#main')); ({ plan: planView, shows: showsView, tickets: ticketsView, settings: settingsView, log: logView, detail: detailView, accounts: accountsView, proxies: proxiesView, gift: giftView, lottery: lotteryView, counter: counterView, requests: requestsView })[tab](); }
+function draw() { drawn++; lastHtml.delete($('#main')); ({ plan: planView, shows: showsView, tickets: ticketsView, settings: settingsView, log: logView, detail: detailView, accounts: accountsView, proxies: proxiesView, gift: giftView, lottery: lotteryView, won: wonView, counter: counterView, requests: requestsView })[tab](); }
 
 /** Six showtime requests at most at the same time: with every show unfolded there are dozens to ask for. */
 function winTurn(job) {
@@ -381,6 +390,19 @@ function counterRender() {
     <h3>Earlier days</h3>${days.map(({ d, r }) => `<div class="card"><button class="title" style="width:100%;display:flex;justify-content:space-between;border:0;background:none;padding:0;text-align:left" data-a="counterday" data-id="${d.day}"><span><b>${esc(dayName(d.day))}</b> <span class="mut">${esc(d.day)}</span></span><span><b>${r.tickets}</b> <span class="mut">tickets · ${r.windows} rush · ${r.lottery} lottery ${counterOpen.has(d.day) ? '▲' : '▼'}</span></span></button>${counterOpen.has(d.day) ? counterTable(r.list) : ''}</div>`).join('') || '<div class="card mut">No earlier days yet. The counter fills in as it looks.</div>'}`;
 }
 
+// Lottery wins the app found on the accounts (see src/lottery.js). Each one stays until it is dismissed.
+const winRow = (w) => {
+  const when = w.at ? new Date(w.at).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  const claim = w.notifyTo ? `Claim by about ${new Date(w.notifyTo).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : '';
+  return `<div class="card row"><div><b>${esc(w.show || 'Won show')}</b>${when ? ' · ' + esc(when) : ''}${w.numSeats ? ` · ${w.numSeats} ticket${w.numSeats === 1 ? '' : 's'}` : ''}<div class="mut">${esc(w.email || w.accountId)}${claim ? ' · ' + esc(claim) : ''}</div></div>
+    <div class="row"><button class="pri" data-a="wincheckout" data-id="${esc(w.key)}">Continue to checkout</button><button data-a="windismiss" data-id="${esc(w.key)}">Dismiss</button></div></div>`;
+};
+function wonView() {
+  const list = S.wins || [];
+  $('#main').innerHTML = `<div class="row"><h2>Won lottery</h2></div>
+  <p class="mut">The app checks every active account's lottery entries once a minute. A win shows up here. Continue to checkout opens Chrome signed in as the account that won, on the show's TodayTix page. Nothing is bought until you pay there.</p>
+  <div id="winlist">${list.map(winRow).join('') || '<div class="card mut">No wins yet. Keep the app open: a win shows up here within a minute.</div>'}</div>`;
+}
 let lotteryCache = {};
 async function lotteryView() {
   const mine = drawn, city = S.settings.city;
@@ -465,7 +487,7 @@ function fillDefaults() {
 /** Tickets the accounts already own, fetched from TodayTix only when you press Check now. */
 let myOrders = null, checkingOrders = false, ordersJob = null;   // only the Check now button asks TodayTix
 const openTickets = new Set();            // upcoming orders whose ticket codes are unfolded
-const ticketsHead = () => `<div class="row"><h2>My shows</h2><div class="actions"><button data-a="shareall">Generate all links</button> <button data-a="copysheet">Copy for Sheets</button> <button data-a="csv">CSV</button> <button data-a="orders" ${checkingOrders ? 'disabled' : ''}>Check now</button></div></div>
+const ticketsHead = () => `<div class="row"><h2>My shows</h2><div class="actions"><button data-a="signin" title="Sign in with the Google account that owns the ticket site">Sign in</button> <button data-a="shareall">Generate all links</button> <button data-a="copysheet">Copy for Sheets</button> <button data-a="csv">CSV</button> <button data-a="orders" ${checkingOrders ? 'disabled' : ''}>Check now</button></div></div>
   <p class="mut">Tickets your logged-in accounts already own, read from TodayTix. Nothing here is bought or changed.</p>`;
 async function ticketsView() {
   const mine = drawn;
@@ -595,12 +617,39 @@ function logView() {
     (Object.keys(S.shows || {}).length ? '<h3>Now</h3>' + Object.entries(S.shows).map(([id, t]) => `<div>${esc(S.plan.shows[id]?.name || id)}: <span class="mut">${esc(t)}</span></div>`).join('') : ''));
 }
 function requestsView() { $('#main').innerHTML = '<h2>Requests sent to TodayTix</h2><div id="reqs"><div class="card mut">Loading…</div></div>'; requestsDraw(); }
+/** A bar chart: items [{ label, value, title }]. Labels are drawn for every `every`-th bar. */
+function barChart(items, { every = 1, label = '', values = false } = {}) {
+  const W = Math.max(items.length * 26, 420), H = 190, base = H - 26, top = 18, max = Math.max(1, ...items.map((i) => i.value));
+  const bw = (W - 8) / Math.max(1, items.length);
+  const bars = items.map((it, i) => {
+    const h = Math.max(it.value ? 2 : 0, (it.value / max) * (base - top)), x = 4 + i * bw, cx = x + bw / 2;
+    return `<rect x="${(x + 3).toFixed(1)}" y="${(base - h).toFixed(1)}" width="${Math.max(3, bw - 6).toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="var(--acc)"><title>${esc(it.title)}</title></rect>`
+      + (values && it.value ? `<text x="${cx.toFixed(1)}" y="${(base - h - 4).toFixed(1)}" text-anchor="middle" class="val">${it.value.toLocaleString()}</text>` : '')
+      + (i % every === 0 ? `<text x="${cx.toFixed(1)}" y="${H - 6}" text-anchor="middle" class="ax">${esc(it.label)}</text>` : '');
+  }).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(label)}"><line x1="0" x2="${W}" y1="${base}" y2="${base}" stroke="var(--line)" stroke-width="1"/>${bars}</svg>`;
+}
 async function requestsDraw() {
   const r = await api('requests').catch(() => null), el = $('#reqs'); if (!r || !el) return;
   const cols = [['total', 'All'], ['holds', 'Holds'], ['orders', 'Orders'], ['showtimes', 'Showtimes'], ['login', 'Login'], ['other', 'Other'], ['limited', 'Too many (429)'], ['failed', 'No answer']];
   const cells = (d) => cols.map(([k]) => `<td style="text-align:right;padding:4px 8px">${(d[k] || 0).toLocaleString()}</td>`).join('');
+  const hourLabel = (h) => (h % 12 || 12) + (h < 12 ? 'a' : 'p');
+  const hours = (r.hours || []).map((v, h) => ({ label: hourLabel(h), value: v, title: `${hourLabel(h)}: ${v.toLocaleString()} request(s)` }));
+  const last = [...r.days].reverse().slice(-30).map((d) => ({ label: d.day.slice(5), value: d.total, title: `${d.day}: ${d.total.toLocaleString()} request(s)` }));
+  const shows = r.shows || [];
+  const showMax = Math.max(1, ...shows.map((s) => s.total));
   render(el, `${r.counting ? '<p class="mut">Still counting the old logs…</p>' : ''}
     <div class="card"><div style="font-size:22px"><b>${r.today.total.toLocaleString()}</b> <span class="mut" style="font-size:13px">today</span> · <b>${r.total.total.toLocaleString()}</b> <span class="mut" style="font-size:13px">in total</span></div></div>
+    <h3>Requests per show</h3>
+    <div class="card" style="overflow-x:auto">${shows.length ? `<table style="width:100%;border-collapse:collapse">
+      <tr><th style="text-align:left;padding:4px 8px">Show</th><th style="text-align:right;padding:4px 8px">Today</th><th style="text-align:right;padding:4px 8px">Total</th><th style="padding:4px 8px;width:40%"></th></tr>
+      ${shows.map((s) => `<tr><td style="padding:4px 8px">${esc(s.name || 'Unknown show (id ' + s.id + ')')}</td><td style="text-align:right;padding:4px 8px">${s.today.toLocaleString()}</td><td style="text-align:right;padding:4px 8px">${s.total.toLocaleString()}</td><td style="padding:4px 8px"><div style="background:var(--acc);height:8px;border-radius:4px;width:${((s.total / showMax) * 100).toFixed(1)}%"></div></td></tr>`).join('')}
+      </table>` : '<p class="mut">No requests tied to a show yet. Requests for showtimes, holds and lottery entries are counted here from now on.</p>'}</div>
+    <h3>Today, by hour</h3>
+    <div class="card chart">${barChart(hours, { label: 'Requests per hour today', values: true })}</div>
+    <h3>Last 30 days</h3>
+    <div class="card chart">${last.length ? barChart(last, { every: Math.max(1, Math.ceil(last.length / 10)), label: 'Requests per day', values: true }) : '<p class="mut">No days yet.</p>'}</div>
+    <h3>Per day</h3>
     <div class="card" style="margin-top:14px;overflow-x:auto"><table style="width:100%;border-collapse:collapse">
       <tr><th style="text-align:left;padding:4px 8px">Day</th>${cols.map(([, l]) => `<th style="text-align:right;padding:4px 8px">${l}</th>`).join('')}</tr>
       ${r.days.map((d) => `<tr><td style="padding:4px 8px">${esc(d.day)}</td>${cells(d)}</tr>`).join('')}
@@ -727,11 +776,14 @@ document.addEventListener('click', (e) => {
     const body = { showtimeIds: picked, numSeats: $('#ln-' + id).value, phone: $('#lp-' + id).value, countryCode: $('#lc-' + id).value, pickupName: $('#lu-' + id).value };
     if (!picked.length) return toast('Pick at least one performance');
     const accounts = (S.accounts || []).filter((x) => x.active).length;
-    if (!confirm(`Enter the lottery for ${picked.length} performance(s), ${body.numSeats} ticket(s) each, with ${accounts} account(s)? If you win, the tickets are yours to pay for.`)) return;
+    const gap = (S.settings.lotteryGapMinMs + S.settings.lotteryGapMaxMs) / 2, mins = Math.max(0, accounts - 1) * gap / 60e3;
+    if (!confirm(`Enter the lottery for ${picked.length} performance(s), ${body.numSeats} ticket(s) each, with ${accounts} account(s), one after another with about ${Math.round(gap / 1000)} s between them (about ${mins < 1 ? 'under a minute' : Math.round(mins) + ' min'} in all)? If you win, the tickets are yours to pay for.`)) return;
     localStorage.setItem('rd-lottery', JSON.stringify({ n: body.numSeats, phone: body.phone, cc: body.countryCode, name: body.pickupName }));
     return act(async () => { const r = await api('lottery/enter', body); const good = r.results.filter((x) => x.ok).length; toast(good === r.results.length ? `Entered with ${good} account(s)` : `${good}/${r.results.length} entered. ${r.results.find((x) => !x.ok).email}: ${r.results.find((x) => !x.ok).error}`); });
   }
   if (a === 'lotteryreload') { lotteryCache = {}; return draw(); }
+  if (a === 'windismiss') return act(async () => { await api('win/dismiss', { key: id }); S = await api('state'); draw(); });
+  if (a === 'wincheckout') return act(async () => { toast('Opening checkout…'); await api('win/checkout', { key: id }); toast('Checkout is open in Chrome. Pay there.'); });
   if (a === 'reload') { showCache = {}; for (const k in winCache) delete winCache[k]; return draw(); }
   if (a === 'toggle') { closedShows.has(id) ? closedShows.delete(id) : closedShows.add(id); return showList(); }
   if (a === 'star') return act(async () => { await api('star', { showId: id, on: !S.stars.includes(id) }); S = await api('state'); starsChanged(); });
@@ -742,6 +794,7 @@ document.addEventListener('click', (e) => {
   if (a === 'proxyusagereset') return act(async () => { await api('proxies/usage/reset', {}); S = await api('state'); proxyUsageDraw(); });
   if (a === 'orders') return act(async () => { if (checkingOrders) return; myOrders = null; checkingOrders = true; draw(); });
   if (a === 'share') return jobRun('Publishing ticket link', 'This takes about 30 seconds: the page is uploaded to Firebase.', () => api('ticket/share', { id }), (r) => (r.busy ? 'This ticket link is already being made.' : r.existing ? 'Opened the ticket link that was already made.' : r.opened > 1 ? `Opened ${r.opened} ticket links` : 'Opened the ticket link'));
+  if (a === 'signin') return jobRun('Signing in for ticket links', 'A sign-in window opens (the first time after a download of a few minutes). Sign in with the Google account that owns the ticket site.', () => api('ticket/sign-in', {}), (r) => (r.pending ? 'Still waiting for the sign-in. Finish it, then press Share.' : 'Signed in. Ticket links are ready.'));
   if (a === 'shareall') return jobRun('Generating ticket links', 'Every upcoming ticket without a link is uploaded to Firebase in one go.', () => api('ticket/share-all', {}), (r) => (r.busy ? 'Links are already being generated.' : r.made ? `Generated ${r.made} ticket link${r.made === 1 ? '' : 's'}` : 'Every upcoming ticket already has a link.'));
   if (a === 'copysheet') return act(async () => {
     const r = await api('orders/copy', {});

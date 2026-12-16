@@ -45,6 +45,21 @@ function appHeaders(anonId = crypto.randomUUID()) {
   };
 }
 
+// Which show a request is for, for the Requests tab: the show's name by its id, and each showtime's show.
+const showNames = new Map(), showOfShowtime = new Map();
+/** Remembers a show's name, here and in the Requests tab's saved names. */
+function rememberShow(id, name) { name = String(name || "").trim(); showNames.set(id, name); requests.nameShow(id, name); }
+function showFor(route, body) {
+  let id = /\/api\/v2\/shows\/(\d+)/.exec(route)?.[1] || null;
+  if (!id && body) {
+    let b = null;
+    try { b = JSON.parse(body); } catch {}
+    const st = b?.showtime ?? (Array.isArray(b?.showtimeIds) ? b.showtimeIds[0] : null);
+    if (st != null) id = showOfShowtime.get(String(st)) || null;
+  }
+  return id ? { id, name: showNames.get(id) || '' } : null;
+}
+
 function createClient({ store, account = () => store.account, fetch = globalThis.fetch, settings, trace = () => {} }) {
   const loggedIn = () => { const a = account(); return !!(a && a.accessToken && a.customerId); };
 
@@ -69,11 +84,11 @@ function createClient({ store, account = () => store.account, fetch = globalThis
       let json = null;
       try { json = text ? JSON.parse(text) : null; } catch {}
       const answer = { status: r.status, text, json, proxy: r.proxy || null };
-      requests.add(options.method || 'GET', new URL(url).pathname, r.status);
+      requests.add(options.method || 'GET', new URL(url).pathname, r.status, Date.now(), showFor(new URL(url).pathname, options.body));
       trace('net', `${what} → ${r.status} in ${span(Date.now() - began)}${r.status >= 300 ? ': ' + messageOf(answer) : ''}`);
       return answer;
     } catch (e) {
-      requests.add(options.method || 'GET', new URL(url).pathname, null);
+      requests.add(options.method || 'GET', new URL(url).pathname, null, Date.now(), showFor(new URL(url).pathname, options.body));
       trace('error', `${what} → no answer after ${span(Date.now() - began)}: ${e.message}`);
       throw new HoldError('net', 'Cannot reach TodayTix: ' + e.message);
     }
@@ -199,14 +214,18 @@ function createClient({ store, account = () => store.account, fetch = globalThis
     logout() { const a = account(); for (const k of Object.keys(a)) delete a[k]; store.save(); },
 
     async shows(location = 1) {
-      return (await accessShows(location)).filter((s) => s.isRushActive).map((s) => ({
+      const list = (await accessShows(location)).filter((s) => s.isRushActive);
+      list.forEach((s) => rememberShow(String(s.id), s.displayName || s.name));
+      return list.map((s) => ({
         id: String(s.id), name: s.displayName || s.name, venue: s.venue?.name || '', image: s.posterImageSquareUrl || s.posterImageUrl || '',
         price: s.lowPriceForRushTickets?.value ?? null, available: !!s.areRushTicketsAvailable,
       })).sort((a, b) => a.name.localeCompare(b.name));
     },
     /** Shows that run a lottery. Listing only: entering is done in the TodayTix app. */
     async lottery(location = 1) {
-      return (await accessShows(location)).filter((s) => s.isLotteryActive).map((s) => ({
+      const list = (await accessShows(location)).filter((s) => s.isLotteryActive);
+      list.forEach((s) => rememberShow(String(s.id), s.displayName || s.name));
+      return list.map((s) => ({
         id: String(s.id), name: s.displayName || s.name, venue: s.venue?.name || '', image: s.posterImageSquareUrl || s.posterImageUrl || '',
         price: s.lowPriceForLotteryTickets?.value ?? null, available: !!s.areLotteryTicketsAvailable, note: s.lotteryBannerText || '',
       })).sort((a, b) => a.name.localeCompare(b.name));
@@ -216,6 +235,7 @@ function createClient({ store, account = () => store.account, fetch = globalThis
       await ensureFresh();
       const r = ok(await call('GET', `/api/v2/shows/${encodeURIComponent(showId)}/showtimes`, { query: { context: 'TRANSACTIONAL' } }));
       const nowS = Date.now() / 1000;
+      for (const x of r.json?.data || []) showOfShowtime.set(String(x.id), String(showId));
       return (r.json?.data || []).filter((x) => x.lotteryTickets).map((x) => ({
         showtimeId: String(x.id), date: x.localDate, time: x.localTime, opensAt: x.lotteryTickets.availableAfterEpoch || 0, closesAt: x.lotteryTickets.availableUntilEpoch || 0,
         price: x.lotteryTickets.lowPrice?.value ?? null, minTickets: x.lotteryTickets.minTickets ?? 1, maxTickets: x.lotteryTickets.maxTickets ?? 2,
@@ -230,6 +250,23 @@ function createClient({ store, account = () => store.account, fetch = globalThis
         showtimeIds: showtimeIds.map(Number), numSeats: String(numSeats), email: a.email, phone, ...(countryCode && { countryCode }), pickupName,
       } }));
     },
+    /** This account's lottery entries. Each has its status; a win is one flagged by lotteryWon(). */
+    async lotteryEntries() {
+      needLogin();
+      await ensureFresh();
+      const r = ok(await call('GET', `/api/v2/customers/${account().customerId}/lotteryEntries`));
+      return (r.json?.data || []).map((e) => {
+        const status = String(e.status || '');
+        return {
+          id: String(e.id), status, won: lotteryWon(e),
+          show: e.show?.name || '', showId: String(e.show?.id || ''),
+          at: toMillis(e.showDatetime), numSeats: Number(e.numSeats) || 1,
+          notifyFrom: toMillis(e.winnerNotificationStart), notifyTo: toMillis(e.winnerNotificationEnd),
+          // The show's page on TodayTix (the share link without its ?share=enter part): opening it signed in continues the win.
+          pageUrl: showPageOf(e),
+        };
+      });
+    },
     async windows(showId) {
       await ensureFresh();
       const route = `/api/v2/shows/${encodeURIComponent(showId)}/showtimes`;
@@ -237,6 +274,7 @@ function createClient({ store, account = () => store.account, fetch = globalThis
       const [plain, mine] = await Promise.all([call('GET', route, { query }), loggedIn() ? call('GET', route + '/with_rush_availability', { query }) : null]);
       ok(plain);
       const own = new Map((mine?.json?.data || []).map((x) => [x.id, x.rushTickets]));
+      for (const x of plain.json?.data || []) showOfShowtime.set(String(x.id), String(showId));
       const nowS = Date.now() / 1000;
       return (plain.json?.data || []).map((x) => ({ x, r: own.get(x.id) ?? x.rushTickets })).filter((w) => w.r)
         .map(({ x, r }) => ({
@@ -296,6 +334,23 @@ function createClient({ store, account = () => store.account, fetch = globalThis
     },
   };
 }
+/** A lottery entry that won: its status says so, or it has a claim time still running. Losers, expired entries and pending ones without a claim are not wins. */
+function lotteryWon(e) {
+  const status = String(e.status || '');
+  if (/LOSER|LOST|EXPIRED|CLOSED/i.test(status)) return false;
+  if (/WIN|SELECT|CLAIM/i.test(status)) return true;
+  // A claim time still in the future means the entry can be claimed now (expired entries keep an old claim time).
+  return toMillis(e.claimExpirationTime) > Date.now();
+}
+/** The show's TodayTix page for an entry, or '' when the entry has no link. Only TodayTix addresses are kept. */
+function showPageOf(e) {
+  try {
+    const u = new URL(e.shareConfig?.facebook?.url || '');
+    if (u.protocol !== 'https:' || !/(^|\.)todaytix\.com$/.test(u.hostname)) return '';
+    u.search = ''; u.hash = '';
+    return u.toString();
+  } catch { return ''; }
+}
 /** Face value and amount paid for one order, in dollars. Paid is 0 when a voucher or credit covered the order. */
 function orderMoney(o) {
   const val = (m) => (m && typeof m.value === 'number' ? m.value : 0);
@@ -304,4 +359,4 @@ function orderMoney(o) {
   return { face, paid: val(o.total), currency: o.total?.currency || o.preDiscountSubtotal?.currency || 'USD' };
 }
 
-module.exports = { createClient, appHeaders, API };
+module.exports = { createClient, appHeaders, API, lotteryWon, showPageOf };

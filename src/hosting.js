@@ -63,11 +63,12 @@ function signInWindow(exe, again) {
 
 /**
  * ready() returns the Firebase tool once this PC can publish. On a PC that cannot yet, and only when the person asked for it
- * (interactive), it downloads the tool and opens the sign-in in the background, and says to press Share again.
+ * (interactive), it downloads the tool and opens the sign-in in the background, and says to press Share again. With wait (the
+ * Sign in button), it returns only once the sign-in is done.
  */
 function createSetup({ toolDir, find = () => findFirebase(toolDir), download = () => downloadFirebase(toolDir), signIn = signInWindow, isSignedIn = signedIn }) {
   let running = null, failed = '';
-  return async function ready({ interactive = false, again = false, why = '' } = {}) {
+  return async function ready({ interactive = false, again = false, why = '', wait = false } = {}) {
     const exe = find();
     if (!again && exe && isSignedIn()) return exe;
     if (!interactive) throw new Error('Ticket links are not set up on this PC yet. Press Share on a ticket once to set them up.');
@@ -79,6 +80,11 @@ function createSetup({ toolDir, find = () => findFirebase(toolDir), download = (
         if (again || !isSignedIn()) await signIn(tool, again);
         if (!isSignedIn()) throw new Error('The sign-in was not completed.');
       })().catch((e) => { failed = e.message; }).finally(() => { running = null; });
+    }
+    if (wait) {
+      await running;
+      if (failed) throw new Error(failed);
+      return find();
     }
     throw new Error(`${why ? why + ' ' : ''}Setting up ticket links on this PC (only once). A sign-in window opens, after a download of a few minutes if needed: `
       + 'answer its questions, sign in with the Google account that owns the ticket site, then press Share again.' + (last ? ` The last try failed: ${last}` : ''));

@@ -83,11 +83,30 @@ function createPool({ store, settings, fetch, trace }) {
       const accounts = ids ? ids.map(byId).filter(Boolean) : active();
       if (!accounts.length) throw new HoldError('terminal', 'Activate at least one account');
       const results = [];
-      for (const a of accounts) {
+      // One account at a time, with a random pause between them (Settings > Lottery), so the requests are spread out.
+      const lo = Math.max(0, Number(settings().lotteryGapMinMs) || 0), hi = Math.max(lo, Number(settings().lotteryGapMaxMs) || 0);
+      for (const [i, a] of accounts.entries()) {
+        if (i > 0 && hi > 0) await new Promise((r) => setTimeout(r, lo + Math.random() * (hi - lo)));
         try { await clientFor(a.id).enterLottery({ ...entry, pickupName: a.name || a.email, phone: randomPhone() }); results.push({ email: a.email, ok: true }); }
         catch (e) { results.push({ email: a.email, ok: false, error: e.message }); }
       }
       return results;
+    },
+    /** Every active account's lottery wins, one list. An account that fails is reported, not hidden. */
+    async lotteryWins() {
+      const wins = [], errors = [], list = active();
+      let next = 0;
+      // Eight accounts at a time: with many accounts, one request each at once would flood TodayTix.
+      const worker = async () => {
+        while (next < list.length) {
+          const a = list[next++];
+          try {
+            for (const e of await clientFor(a.id).lotteryEntries()) if (e.won) wins.push({ ...e, accountId: a.id, email: a.email, name: a.name });
+          } catch (err) { errors.push(`${a.email || 'account'}: ${err.message}`); }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(8, list.length) }, worker));
+      return { wins, errors };
     },
     async lottery(location) { return clientFor(need().id).lottery(location); },
     async windows(showId) { return clientFor(need().id).windows(showId); },
