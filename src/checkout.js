@@ -53,7 +53,7 @@ function createCheckout({ settings, dataDir, authCookie, proxies = () => [], chr
     ensureChrome,
     /** Chrome signed in as the account that got the hold, through the hold's proxy. */
     async open(hold) { await show(hold.accountId, hold.url, hold.proxy || null); },
-    /** The Accounts tab's "Login page" button: Chrome signed in as that account. */
+    /** The "Login page" button on the account tabs: Chrome signed in as that account. */
     async openAccountChrome(accountId, url) { const { installed } = await show(accountId, url, signedProxy(), { web: true }); return { installed }; },
     /** The Gift cards tab: Chrome signed in as one account, so you can make a basket yourself. */
     async openAccount(accountId, url) {

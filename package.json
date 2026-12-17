@@ -1,6 +1,6 @@
 {
   "name": "rush-desk",
-  "version": "1.6.19",
+  "version": "1.6.20",
   "private": true,
   "scripts": {
     "test": "node --require ./test/tmp-cleanup.js --test \"test/*.test.js\"",

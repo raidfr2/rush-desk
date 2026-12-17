@@ -160,3 +160,48 @@ test('lottery entries go one account at a time, with a wait between them from Se
     assert.ok(gap >= 78 && gap < 400, `gap ${gap} ms`);   // within the range, with some timer slack
   }
 });
+
+test('rush requests use only rush accounts, lottery requests only lottery accounts', async () => {
+  const accounts = [
+    acc({ id: 'r', accessToken: 'TOK-R', customerId: 'cr', use: 'rush' }),
+    acc({ id: 'l', accessToken: 'TOK-L', customerId: 'cl', use: 'lottery' }),
+  ];
+  const seen = [];
+  const net = async (url, o = {}) => {
+    seen.push({ authorization: o.headers && o.headers.Authorization });
+    const data = /holds/.test(url) ? { id: 'h1' } : [];
+    return { status: 200, text: async () => JSON.stringify({ data }) };
+  };
+  const { pool } = setup(accounts, { fetch: net });
+  assert.deepEqual(pool.activeAccounts().map((a) => a.id), ['r']);
+  for (let i = 0; i < 5; i++) { await pool.hold('99', 2); await pool.windows('1'); await pool.shows('1'); }
+  assert.ok(seen.every((r) => r.authorization === 'Bearer TOK-R'));
+  await assert.rejects(pool.hold('99', 2, 'l'), /set to Rush/);
+  seen.length = 0;
+  for (let i = 0; i < 5; i++) { await pool.lottery('1'); await pool.lotteryWindows('1'); }
+  await pool.lotteryWins();
+  const results = await pool.enterLottery({ showtimeIds: ['1'], numSeats: 2 });
+  assert.equal(results.length, 1);
+  assert.ok(seen.length && seen.every((r) => r.authorization === 'Bearer TOK-L'));
+});
+
+test('an account with nothing chosen does both, and the choice can be changed for many at once', async () => {
+  const { pool, store } = setup([acc({ id: 'a' }), acc({ id: 'b' })]);
+  assert.deepEqual(pool.accounts().map((a) => a.use), ['both', 'both']);
+  await pool.setUse(['a', 'b'], 'lottery');
+  assert.deepEqual(store.accounts.map((a) => a.use), ['lottery', 'lottery']);
+  assert.equal(pool.activeAccounts().length, 0);
+  await assert.rejects(pool.windows('1'), /set to Rush/);
+  await assert.rejects(pool.setUse(['a'], 'nonsense'), /Pick Rush/);
+  await assert.rejects(pool.setUse(['zz'], 'rush'), /Unknown account/);
+});
+
+test('adding an account that is on the other tab puts it on both, with no new code', async () => {
+  const store = { accounts: [acc({ email: 'me@x.com', use: 'rush' })], save() {} };
+  const pool = createPool({ store, settings: () => ({ requestTimeoutMs: 5000 }), fetch: async () => { throw new Error('nothing should be sent'); } });
+  await assert.rejects(pool.loginRequest('me@x.com', {}, 'rush'), /already added/);
+  assert.deepEqual(await pool.loginRequest('me@x.com', {}, 'lottery'), { added: true });
+  assert.equal(store.accounts[0].use, 'both');
+  assert.equal(store.accounts.length, 1);
+  await assert.rejects(pool.loginRequest('me@x.com', {}, 'lottery'), /already added/);
+});

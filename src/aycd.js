@@ -46,9 +46,15 @@ const errorText = (p) => {
   return JSON.stringify(p || '').slice(0, 200);
 };
 
-/** dir: the data folder (settings are kept in inbox.json there). */
-function createInbox({ dir, fetch = globalThis.fetch, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 3000, timeoutS = 180, trace = () => {} }) {
-  const file = path.join(dir, 'inbox.json');
+/** dir: the data folder; the key is kept in the file `name` there. `seed`: another key file, copied once when `name` does not exist yet. */
+function createInbox({ dir, name = 'inbox.json', seed = null, fetch = globalThis.fetch, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 3000, timeoutS = 180, trace = () => {} }) {
+  const file = path.join(dir, name);
+  // Written even when there is nothing to copy, so it happens only once: a key saved or removed later stays on its own.
+  if (seed && !fs.existsSync(file)) {
+    let text = '{}';
+    try { text = fs.readFileSync(path.join(dir, seed), 'utf8'); } catch {}
+    try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file, text); } catch {}
+  }
   let cfg = { key: '', templateId: '', base: '' };
   try { cfg = { ...cfg, ...JSON.parse(fs.readFileSync(file, 'utf8')) }; } catch {}
   const base = () => (String(cfg.base || '').trim().replace(/\/+$/, '') || DEFAULT_BASE).replace(/^https?:\/\/api\.aycd\.io$/i, DEFAULT_BASE);
@@ -116,7 +122,10 @@ function createInbox({ dir, fetch = globalThis.fetch, now = Date.now, sleep = (m
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(file, JSON.stringify(cfg, null, 2));
     },
-    clear() { cfg = { key: '', templateId: '', base: '' }; try { fs.rmSync(file, { force: true }); } catch {} },
+    clear() {
+      cfg = { key: '', templateId: '', base: '' };
+      try { if (seed) fs.writeFileSync(file, '{}'); else fs.rmSync(file, { force: true }); } catch {}   // a removed copy must not be made again
+    },
   };
 }
 module.exports = { createInbox, extractCode, cleanKey, looksLikeKey };

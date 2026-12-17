@@ -83,3 +83,12 @@ test('a key that is not a sync key is refused, and a cloud failure is reported',
   await bad.pull();
   assert.match(bad.status().error, /403/);
 });
+
+test('what an account is used for is kept on load and when a copy without it wins the merge', () => {
+  const { normalizeAccount } = require('../src/store');
+  const { mergeAccounts } = require('../src/sync');
+  assert.equal(normalizeAccount({ email: 'a@x.com', use: 'rush' }).use, 'rush');
+  assert.equal('use' in normalizeAccount({ email: 'a@x.com', use: 'junk' }), false);
+  const [merged] = mergeAccounts([acct({ email: 'a@x.com', use: 'lottery' })], [acct({ email: 'a@x.com', expiresAt: 5 })]);
+  assert.equal(merged.use, 'lottery');
+});

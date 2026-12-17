@@ -172,12 +172,16 @@ ${o.confirmation ? `<div class="code">${esc(o.confirmation)}</div>` : ''}
 </div></div></body></html>`;
 }
 
-function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, exportDir = null, trace = () => {}, sync = null, updater = null, restart = () => {}, proxyProbe = (proxy) => probeProxy(proxy, { url: TT_API + '/id/v1/nonce', headers: appHeaders() }), inbox = null, counter = null, pages = null, lottery = null }) {
+function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => {}, publisher, exportDir = null, trace = () => {}, sync = null, updater = null, restart = () => {}, proxyProbe = (proxy) => probeProxy(proxy, { url: TT_API + '/id/v1/nonce', headers: appHeaders() }), inbox = null, lotteryInbox = inbox, counter = null, pages = null, lottery = null }) {
   const namesFor = (b) => ({ ...(b.randomName === true ? randomName() : { firstName: b.firstName, lastName: b.lastName }), password: typeof b.password === 'string' ? b.password : '' });
   const emailsOf = (b) => [...new Set((Array.isArray(b.emails) ? b.emails : [b.email]).map((x) => String(x || '').trim()).filter(Boolean))];
   let proxyTest = null;   // { total, done, ok, running, results: [{ line, label, ok, ms, error }] } of the last proxy test
   const proxyTestView = (full) => (proxyTest ? (full ? { ...proxyTest } : { total: proxyTest.total, done: proxyTest.done, ok: proxyTest.ok, running: proxyTest.running }) : null);
-  let loginJob = null;   // while automatic login runs: { total, done, ok, running }, shown at the top of the page
+  // The Rush accounts and Lottery accounts tabs: each has its own AYCD key and its own running login.
+  const kindOf = (b) => (b.use === 'lottery' || b.kind === 'lottery' ? 'lottery' : 'rush');
+  const inboxFor = (b) => (kindOf(b) === 'lottery' ? lotteryInbox : inbox);
+  const loginJobs = { rush: null, lottery: null };   // while automatic login runs: { total, done, ok, running }, shown at the top of the page
+  const loggingIn = new Set();   // e-mails being logged in now, so both tabs cannot take the same one at once
   const changed = () => { store.save(); engine.forget(); engine.kick(); };
   const liveHolds = () => Object.values(store.state.holds || {}).filter((h) => h && h.expiresAt > Date.now()).sort((a, b) => a.expiresAt - b.expiresAt);
   // The orders the My shows check has loaded (it runs at start and when you open My shows). Copy and CSV use these,
@@ -221,7 +225,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       loggedIn: client.loggedIn(), accounts: client.accounts(),
       plan: store.plan, settings: store.settings, fields: FIELDS, groups: GROUPS, holds: liveHolds(), done: store.state.done, fails: store.state.fails,
       ...engine.state(), wins: lottery ? lottery.list() : [], log: store.logs().slice(0, 80), now: Date.now(), stars: store.stars.ids, proxies: store.proxies, proxyUsage: proxyUsage.snapshot(),
-      orders: client.ordersProgress ? client.ordersProgress() : null, login: loginJob ? { ...loginJob } : null, proxyTest: proxyTestView(false), inbox: inbox ? inbox.status() : null, ticketKey: publisher?.keyInfo?.() || null, sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
+      orders: client.ordersProgress ? client.ordersProgress() : null, login: { rush: loginJobs.rush && { ...loginJobs.rush }, lottery: loginJobs.lottery && { ...loginJobs.lottery } }, proxyTest: proxyTestView(false), inbox: { rush: inbox ? inbox.status() : null, lottery: lotteryInbox ? lotteryInbox.status() : null }, ticketKey: publisher?.keyInfo?.() || null, sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
     }),
     'GET /api/shows': async (_b, q) => ({ shows: await client.shows(q.get('city') || store.settings.city) }),
     'GET /api/lottery': async (_b, q) => ({ shows: await client.lottery(q.get('city') || store.settings.city) }),
@@ -288,46 +292,71 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       if (!list.length) throw new Error('Enter at least one e-mail');
       const results = [];
       for (const email of list) {
-        try { await client.loginRequest(email, namesFor(b)); results.push({ email: email.toLowerCase(), ok: true }); }
-        catch (e) { results.push({ email: email.toLowerCase(), ok: false, error: e.message }); }
+        try {
+          const r = await client.loginRequest(email, namesFor(b), b.use);   // added: it was on the other tab, no code needed
+          results.push({ email: email.toLowerCase(), ok: true, ...(r?.added ? { added: true } : {}) });
+        } catch (e) { results.push({ email: email.toLowerCase(), ok: false, error: e.message }); }
       }
+      if (results.some((r) => r.added)) changed();
       return { results };
     },
     // With an AYCD Inbox key: ask for the code, read it from the mailbox and log in, for every e-mail (a few at a time).
     'POST /api/login/auto': async (b) => {
-      if (!inbox || !inbox.enabled()) throw new Error('Set the AYCD Inbox key first (Settings tab)');
+      const kind = kindOf(b), box = inboxFor(b), label = kind === 'lottery' ? 'Lottery' : 'Rush';
+      if (!box || !box.enabled()) throw new Error(`Set the AYCD Inbox key first (${label} accounts tab)`);
       const list = emailsOf(b);
       if (!list.length) throw new Error('Enter at least one e-mail');
-      if (loginJob) throw new Error('A login is already running');
+      if (loginJobs[kind]) throw new Error('A login is already running');
       const results = [];
-      const job = loginJob = { total: list.length, done: 0, ok: 0, running: 0 };
+      const job = loginJobs[kind] = { total: list.length, done: 0, ok: 0, running: 0 };
       const one = async (email) => {
+        const address = email.toLowerCase();
         job.running++;
+        let mine = false;
         try {
-          await client.loginRequest(email, namesFor(b));
-          const code = await inbox.getCode(email.toLowerCase());
-          await client.loginVerify(email, code);
-          results.push({ email: email.toLowerCase(), ok: true }); job.ok++;
-        } catch (e) { results.push({ email: email.toLowerCase(), ok: false, error: e.message }); }
+          if (loggingIn.has(address)) throw new Error('That e-mail is already being logged in');
+          loggingIn.add(address); mine = true;
+          const r = await client.loginRequest(email, namesFor(b), b.use);
+          if (!r?.added) await client.loginVerify(email, await box.getCode(address));   // added: it was on the other tab, no code needed
+          results.push({ email: address, ok: true }); job.ok++;
+        } catch (e) { results.push({ email: address, ok: false, error: e.message }); }
+        if (mine) loggingIn.delete(address);
         job.running--; job.done++;
       };
       // A fixed number of workers, each taking the next e-mail the moment it is free (not in batches that wait for the slowest).
       const atOnce = Math.max(1, Math.floor(Number(store.settings.loginAtOnce)) || 1);
       let next = 0;
       try { await Promise.all(Array.from({ length: Math.min(atOnce, list.length) }, async () => { while (next < list.length) await one(list[next++]); })); }
-      finally { loginJob = null; }
-      store.log('info', `auto login: ${results.filter((r) => r.ok).length}/${results.length} accounts`);
+      finally { loginJobs[kind] = null; }
+      store.log('info', `auto login (${kind} accounts): ${results.filter((r) => r.ok).length}/${results.length} accounts`);
       changed();
       return { results };
     },
-    'POST /api/inbox': async (b) => { if (!inbox) throw new Error('Not available'); await inbox.save(b); return inbox.status(); },
-    'POST /api/inbox/clear': () => { if (inbox) inbox.clear(); return {}; },
+    'POST /api/inbox': async (b) => { const box = inboxFor(b); if (!box) throw new Error('Not available'); await box.save(b); return box.status(); },
+    'POST /api/inbox/clear': (b) => { inboxFor(b)?.clear(); return {}; },
     'POST /api/login/verify': async (b) => { await client.loginVerify(b.email, b.code); store.log('info', 'logged in'); changed(); return {}; },
     'POST /api/accounts/open': async (b) => {
       if (!client.accounts().some((a) => a.id === b.id)) throw new Error('That account is no longer here');
       return checkout.openAccountChrome(b.id, 'https://www.todaytix.com/');
     },
     'POST /api/accounts/toggle': (b) => { client.toggle(String(b.id), b.active !== false); changed(); return {}; },
+    // What one or many accounts are used for: rush, lottery or both.
+    'POST /api/accounts/use': async (b) => {
+      await client.setUse((Array.isArray(b.ids) ? b.ids : []).map(String), String(b.use));
+      changed();
+      return {};
+    },
+    // Empties one tab: its own accounts are deleted, the ones used for both stay on the other tab.
+    'POST /api/accounts/clear': async (b) => {
+      const kind = kindOf(b), other = kind === 'rush' ? 'lottery' : 'rush';
+      const mine = client.accounts().filter((a) => a.use === kind), shared = client.accounts().filter((a) => a.use !== 'rush' && a.use !== 'lottery');
+      if (mine.some((a) => store.state.holds?.[a.id]?.expiresAt > Date.now())) throw new Error('Finish the hold on those accounts before removing them');
+      for (const a of mine) await client.remove(a.id);
+      if (shared.length) await client.setUse(shared.map((a) => a.id), other);
+      if (kind === 'rush') store.plan.armed = false;
+      changed();
+      return {};
+    },
     'POST /api/accounts/remove': (b) => {
       const id = String(b.id);
       if (store.state.holds?.[id] && store.state.holds[id].expiresAt > Date.now()) throw new Error('Finish the hold on that account before removing it');
@@ -373,6 +402,14 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       if (!show) throw new Error('That show is not in the plan');
       const n = Math.min(50, Math.floor(Number(b.multiplier) || 0));
       if (n >= 1) show.multiplier = n; else delete show.multiplier;
+      changed();
+      return {};
+    },
+    // On: a show's windows with no seats left get no hold requests at all.
+    'POST /api/plan/no-seats': (b) => {
+      const show = store.plan.shows[String(b.showId)];
+      if (!show) throw new Error('That show is not in the plan');
+      if (b.on) show.stopNoSeats = true; else delete show.stopNoSeats;
       changed();
       return {};
     },

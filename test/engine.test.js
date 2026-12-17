@@ -216,3 +216,43 @@ test('with too few accounts for everything, the show with the higher multiplier 
   await t.engine.tick();
   assert.equal(t.store.state.holds.a1.name, 'Favourite');
 });
+test('"stop when no seats left" sends no hold to a sold-out showtime, and still tries an unknown seat count', async () => {
+  const out = setup({ win: { seats: 0 } });
+  out.store.plan.shows.s1.stopNoSeats = true;
+  await out.engine.tick();
+  assert.equal(out.calls.hold.length, 0);
+  const off = setup({ win: { seats: 0 } });   // the option is off: tried as before
+  await off.engine.tick();
+  assert.equal(off.calls.hold.length, 1);
+  const unknown = setup({ win: { seats: null } });
+  unknown.store.plan.shows.s1.stopNoSeats = true;
+  await unknown.engine.tick();
+  assert.equal(unknown.calls.hold.length, 1);
+});
+test('with no account set to Rush nothing is read or held', async () => {
+  const { engine, calls } = setup({ accounts: [] });
+  await engine.tick();
+  assert.equal(calls.windows, 0);
+  assert.equal(calls.hold.length, 0);
+  assert.equal(engine.state().headline, 'No account set to Rush');
+});
+test('seats in other carts: no retry while no tickets are left, and it tries again when one is back', async () => {
+  const t = setup({ win: { seats: 0 }, answers: ['busy'] });
+  await t.engine.tick();
+  assert.equal(t.calls.hold.length, 1);   // the first try is made as before
+  t.advance(2000); await t.engine.tick();
+  t.advance(2000); await t.engine.tick();
+  assert.equal(t.calls.hold.length, 1);
+  t.window.seats = 2;
+  t.advance(2000); await t.engine.tick();
+  assert.equal(t.calls.hold.length, 2);
+});
+test('seats in other carts with tickets left is retried; with none left the other accounts are not asked', async () => {
+  const left = setup({ answers: ['busy'] });
+  await left.engine.tick(); left.advance(2000); await left.engine.tick();
+  assert.equal(left.calls.hold.length, 2);
+  const accounts = [1, 2, 3].map((n) => ({ id: 'a' + n, email: n + '@b.c' }));
+  const none = setup({ want: 1, accounts, win: { seats: 0 }, answers: ['busy', 'busy', 'busy'] });
+  await none.engine.tick();
+  assert.equal(none.calls.hold.length, 1);
+});

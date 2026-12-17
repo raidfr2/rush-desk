@@ -61,7 +61,12 @@ function createCounter({ dir, client, settings, now = Date.now, trace = () => {}
     scanning = (async () => {
       const city = String(settings().city);
       try {
-        const [rush, lottery] = await Promise.all([client.shows(city), client.lottery(city)]);
+        // Rush and lottery use their own accounts: with none set for one of them, the other is still counted.
+        const lists = await Promise.allSettled([client.shows(city), client.lottery(city)]);
+        // Any other failure stops the count, so it is tried again soon.
+        const failure = lists.find((l) => l.status === 'rejected' && !l.reason.noAccount);
+        if (failure || lists.every((l) => l.status === 'rejected')) throw (failure || lists[0]).reason;
+        const [rush, lottery] = lists.map((l) => l.value || []);
         const jobs = [...rush.map((s) => ['rush', s]), ...lottery.map((s) => ['lottery', s])];
         let failed = 0;
         for (let i = 0; i < jobs.length; i += workers) {

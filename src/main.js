@@ -72,7 +72,7 @@ const restart = () => {
 };
 const counter = createCounter({ dir: dataDir, client, settings, trace });
 const lottery = createLottery({ store, pool: client, log: (type, text) => store.log(type, text), trace });
-const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, exportDir, trace, sync, updater, restart, inbox: createInbox({ dir: dataDir, trace }), counter, lottery, pages: createPageWatch({ quit: () => { note('window closed: quitting'); engine.stop(); process.exit(0); }, timer: !process.env.RD_KEEPALIVE }) });
+const server = createApp({ store, client, engine, checkout, ui, quit: () => { engine.stop(); process.exit(0); }, openUrl, publisher, exportDir, trace, sync, updater, restart, inbox: createInbox({ dir: dataDir, trace }), lotteryInbox: createInbox({ dir: dataDir, name: 'inbox-lottery.json', seed: 'inbox.json', trace }), counter, lottery, pages: createPageWatch({ quit: () => { note('window closed: quitting'); engine.stop(); process.exit(0); }, timer: !process.env.RD_KEEPALIVE }) });
 
 /** Another Rush Desk is running on this port: ask it to quit. False when the port belongs to something else. */
 async function closeRunningCopy() {

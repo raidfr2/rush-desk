@@ -1,10 +1,12 @@
 'use strict';
 // Many accounts, one bot. Every request is sent by ONE account; the pool picks a
 // random ACTIVE account each time. Deactivating keeps the login but excludes the
-// account from requests.
+// account from requests. Each account is also used for rush, the lottery or both:
+// rush requests only go out on rush accounts, lottery requests on lottery ones.
 const crypto = require('node:crypto');
 const { createClient } = require('./tt');
 const { HoldError } = require('./engine');
+const { USES, usableFor } = require('./store');
 
 /** A random US-style phone number: 10 digits, where the area code and the exchange start with 2 to 9. */
 function randomPhone() {
@@ -24,22 +26,30 @@ function createPool({ store, settings, fetch, trace }) {
     if (!c) { c = createClient({ store, settings, fetch, trace, account: () => byId(id) }); clients.set(id, c); }
     return c;
   };
-  const active = () => store.accounts.filter((a) => a.active && a.accessToken && a.customerId);
-  const pick = () => { const list = active(); return list.length ? list[Math.floor(Math.random() * list.length)] : null; };
-  const need = () => { const a = pick(); if (!a) throw new HoldError('terminal', 'Activate at least one account'); return a; };
+  /** Active, signed-in accounts; with a kind ('rush' or 'lottery'), only those used for it. */
+  const active = (kind) => store.accounts.filter((a) => a.active && a.accessToken && a.customerId && (!kind || usableFor(a, kind)));
+  const none = (kind) => Object.assign(new HoldError('terminal', !kind ? 'Activate at least one account' : `No active account is set to ${kind === 'rush' ? 'Rush' : 'Lottery'} (${kind === 'rush' ? 'Rush' : 'Lottery'} accounts tab)`), { noAccount: true });
+  const pick = (kind) => { const list = active(kind); return list.length ? list[Math.floor(Math.random() * list.length)] : null; };
+  const need = (kind) => { const a = pick(kind); if (!a) throw none(kind); return a; };
 
   return {
     loggedIn: () => active().length > 0,
     hasAccounts: () => store.accounts.length > 0,
-    accounts: () => store.accounts.map((a) => ({ id: a.id, email: a.email, name: a.name, active: a.active })),
-    /** The accounts the engine may hold a cart on: active and signed in, without exposing tokens. */
-    activeAccounts: () => active().map((a) => ({ id: a.id, email: a.email, name: a.name })),
+    accounts: () => store.accounts.map((a) => ({ id: a.id, email: a.email, name: a.name, active: a.active, use: a.use || 'both' })),
+    /** The accounts the engine may hold a cart on: active, signed in and used for rush, without exposing tokens. */
+    activeAccounts: () => active('rush').map((a) => ({ id: a.id, email: a.email, name: a.name })),
 
-    async loginRequest(email, names) {
+    async loginRequest(email, names, use) {
       const e = String(email || '').trim().toLowerCase();
       if (!e.includes('@')) throw new Error('Enter your e-mail');
-      if (store.accounts.some((a) => a.email === e && a.customerId)) throw new Error('That account is already added');
-      const p = { id: crypto.randomUUID(), email: e, active: true };
+      const had = store.accounts.find((a) => a.email === e && a.customerId);
+      if (had) {
+        if ((use !== 'rush' && use !== 'lottery') || usableFor(had, use)) throw new Error('That account is already added');
+        had.use = 'both';   // it is signed in already, so the other tab needs no new code
+        store.save();
+        return { added: true };
+      }
+      const p = { id: crypto.randomUUID(), email: e, active: true, ...(USES.includes(use) ? { use } : {}) };
       pending.set(e, p);
       try { await createClient({ store, settings, fetch, trace, account: () => p }).loginRequest(e, names); }
       catch (err) { pending.delete(e); throw err; }
@@ -60,6 +70,14 @@ function createPool({ store, settings, fetch, trace }) {
       a.active = active !== false;
       store.save();
     },
+    /** Sets what these accounts are used for: 'rush', 'lottery' or 'both'. */
+    async setUse(ids, use) {
+      if (!USES.includes(use)) throw new Error('Pick Rush, Lottery or Both');
+      const list = ids.map(byId);
+      if (!list.length || list.some((a) => !a)) throw new Error('Unknown account');
+      for (const a of list) a.use = use;
+      store.save();
+    },
     async remove(id) {
       const i = store.accounts.findIndex((a) => a.id === id);
       if (i < 0) throw new Error('Unknown account');
@@ -74,14 +92,14 @@ function createPool({ store, settings, fetch, trace }) {
       store.save();
     },
 
-    async shows(location) { return clientFor(need().id).shows(location); },
-    async lotteryWindows(showId) { return clientFor(need().id).lotteryWindows(showId); },
+    async shows(location) { return clientFor(need('rush').id).shows(location); },
+    async lotteryWindows(showId) { return clientFor(need('lottery').id).lotteryWindows(showId); },
     /** Every lottery performance of a show, open or not yet open (for the ticket counter). */
-    async lotteryAll(showId) { return clientFor(need().id).lotteryWindows(showId, true); },
-    /** Enters the lottery with every active account (or just the given ones). Each account is entered under its own name and a random phone number. A failing account is reported, the others still go. */
+    async lotteryAll(showId) { return clientFor(need('lottery').id).lotteryWindows(showId, true); },
+    /** Enters the lottery with every active lottery account (or just the given ones). Each account is entered under its own name and a random phone number. A failing account is reported, the others still go. */
     async enterLottery(entry, ids) {
-      const accounts = ids ? ids.map(byId).filter(Boolean) : active();
-      if (!accounts.length) throw new HoldError('terminal', 'Activate at least one account');
+      const accounts = ids ? ids.map(byId).filter((a) => a && usableFor(a, 'lottery')) : active('lottery');
+      if (!accounts.length) throw none('lottery');
       const results = [];
       // One account at a time, with a random pause between them (Settings > Lottery), so the requests are spread out.
       const lo = Math.max(0, Number(settings().lotteryGapMinMs) || 0), hi = Math.max(lo, Number(settings().lotteryGapMaxMs) || 0);
@@ -92,9 +110,9 @@ function createPool({ store, settings, fetch, trace }) {
       }
       return results;
     },
-    /** Every active account's lottery wins, one list. An account that fails is reported, not hidden. */
+    /** Every active lottery account's wins, one list. An account that fails is reported, not hidden. */
     async lotteryWins() {
-      const wins = [], errors = [], list = active();
+      const wins = [], errors = [], list = active('lottery');
       let next = 0;
       // Eight accounts at a time: with many accounts, one request each at once would flood TodayTix.
       const worker = async () => {
@@ -108,8 +126,8 @@ function createPool({ store, settings, fetch, trace }) {
       await Promise.all(Array.from({ length: Math.min(8, list.length) }, worker));
       return { wins, errors };
     },
-    async lottery(location) { return clientFor(need().id).lottery(location); },
-    async windows(showId) { return clientFor(need().id).windows(showId); },
+    async lottery(location) { return clientFor(need('lottery').id).lottery(location); },
+    async windows(showId) { return clientFor(need('rush').id).windows(showId); },
     /** Every logged-in account's tickets, one list. A failing account is reported, not hidden. */
     async orders() {
       const list = store.accounts.filter((x) => x.accessToken && x.customerId);
@@ -132,13 +150,13 @@ function createPool({ store, settings, fetch, trace }) {
     /** What the running check has found so far, so the page can list it before the check ends. */
     ordersSoFar: () => (ordersProg ? { ...{ done: ordersProg.done, total: ordersProg.total, failed: ordersProg.failed, running: ordersProg.running }, orders: [...ordersProg.orders].sort((x, y) => x.at - y.at), errors: [...ordersProg.errors] } : { done: 0, total: 0, failed: 0, running: false, orders: [], errors: [] }),
     async hold(showtimeId, count, id) {
-      const a = id ? byId(id) : need();
-      if (!a || !a.active || !a.customerId) throw new HoldError('terminal', 'Activate at least one account');
+      const a = id ? byId(id) : need('rush');
+      if (!a || !a.active || !a.customerId || !usableFor(a, 'rush')) throw none('rush');
       const r = await clientFor(a.id).hold(showtimeId, count);
       return { ...r, accountId: a.id, email: a.email };
     },
     async unlock(showId, id) {
-      const a = id ? byId(id) : need();
+      const a = id ? byId(id) : need('rush');
       await clientFor(a.id).unlock(showId);
     },
     async authCookie(id, minLife) {

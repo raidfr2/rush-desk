@@ -61,7 +61,7 @@ function createSync({ store, fetch = globalThis.fetch, project = PROJECT, apiKey
       const next = same() ? theirs : mergeAccounts(store.accounts, theirs);
       const mine = new Map(store.accounts.map((a) => [a.customerId || a.email, a]));   // keep this PC's id and on/off switch
       const before = snapshot();
-      store.accounts = next.map((a) => { const m = mine.get(a.customerId || a.email); return m ? { ...a, id: m.id, active: m.active } : a; });
+      store.accounts = next.map((a) => { const m = mine.get(a.customerId || a.email); return m ? { ...a, id: m.id, active: m.active, use: a.use || m.use } : a; });
       changed = snapshot() !== before;
       store.save();
       cfg.syncedAt = r.at; status.at = r.at; save();

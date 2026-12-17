@@ -26,11 +26,11 @@ test('every api route the page calls exists on the server', () => {
 
 const fn = (name) => { const code = scripts.join('\n').replace(/\r/g, ''), a = code.indexOf(`function ${name}(`); return code.slice(a, code.indexOf('\n}\n', a)); };
 
-test('e-mail codes, other PCs and updates are on Settings, not on Accounts', () => {
-  for (const card of ['inboxCard', 'syncCard']) {
-    assert.ok(!fn('accountsView').includes(card), `${card} is still on Accounts`);
-    assert.ok(fn('extraCards').includes(card), `${card} is not on Settings`);
-  }
+test('each accounts tab has its own AYCD key; other PCs and updates stay on Settings', () => {
+  assert.ok(fn('accountsView').includes('inboxCard(kind)'));
+  assert.ok(!fn('extraCards').includes('inboxCard'));
+  assert.ok(!fn('accountsView').includes('syncCard'));
+  assert.ok(fn('extraCards').includes('syncCard'));
   assert.match(fn('settingsView'), /<\/form><div id="extras">\$\{extraCards\(\)\}<\/div>/);   // outside the form, so typing a key is not an unsaved setting
 });
 

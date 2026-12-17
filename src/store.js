@@ -7,6 +7,10 @@ const { clean } = require('./settings');
 
 // One TodayTix account. `active` means the bot may pick it for requests; an inactive
 // account keeps its tokens but is skipped.
+const USES = ['rush', 'lottery', 'both'];
+/** May this account be used for 'rush' or for 'lottery'? */
+const usableFor = (a, kind) => !a.use || a.use === 'both' || a.use === kind;
+
 function normalizeAccount(a) {
   if (!a || typeof a !== 'object') return null;
   if (!a.email && !a.accessToken && !a.customerId) return null;
@@ -20,6 +24,8 @@ function normalizeAccount(a) {
     customerId: String(a.customerId || ''),
     anonId: String(a.anonId || crypto.randomUUID()),
     active: a.active !== false,
+    // What the account is used for: 'rush', 'lottery' or 'both'. Left out means both (and lets sync keep this PC's choice).
+    ...(USES.includes(a.use) ? { use: a.use } : {}),
   };
 }
 
@@ -101,4 +107,4 @@ function openStore(dir) {
   };
   return store;
 }
-module.exports = { openStore, normalizeAccount };
+module.exports = { openStore, normalizeAccount, USES, usableFor };

@@ -51,7 +51,7 @@ async function start(extra = {}) {
     r.on('error', reject);
     r.end(body ? JSON.stringify(body) : undefined);
   });
-  return { store, calls, req, port, close: () => server.close() };
+  return { store, client, calls, req, port, close: () => server.close() };
 }
 
 test('serves the page and a state that never includes login tokens', async () => {
@@ -235,7 +235,7 @@ test('automatic login asks for each code, reads it from the mailbox and logs in;
   assert.deepEqual(r.json.results.map((x) => [x.email, x.ok]).sort(), [['a@x.com', true], ['bad@x.com', false], ['c@x.com', true]]);
   assert.match(r.json.results.find((x) => !x.ok).error, /in time/);
   assert.deepEqual(s.calls.filter((c) => c[0] === 'loginVerify').map((c) => [c[1], c[2]]).sort(), [['a@x.com', '111222'], ['c@x.com', '111222']]);
-  assert.equal((await s.req('GET', '/api/state')).json.inbox.enabled, true);
+  assert.equal((await s.req('GET', '/api/state')).json.inbox.rush.enabled, true);
   s.close();
 });
 
@@ -259,17 +259,17 @@ test('automatic login runs as many at once as the setting says and reports its p
   const until = async (f) => { for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 5)); };
   await until(() => release.length === 2);
   assert.equal(peak, 2);
-  let st = (await s.req('GET', '/api/state')).json.login;
+  let st = (await s.req('GET', '/api/state')).json.login.rush;
   assert.deepEqual({ total: st.total, done: st.done, running: st.running }, { total: 5, done: 0, running: 2 });
   release.shift()();
   await until(() => release.length === 2);   // the freed slot is taken by the next e-mail at once
-  st = (await s.req('GET', '/api/state')).json.login;
+  st = (await s.req('GET', '/api/state')).json.login.rush;
   assert.deepEqual({ total: st.total, done: st.done, running: st.running }, { total: 5, done: 1, running: 2 });
   while (release.length || live) { if (release.length) release.shift()(); await new Promise((r) => setTimeout(r, 5)); }
   const r = await run;
   assert.equal(r.json.results.length, 5);
   assert.equal(peak, 2);
-  assert.equal((await s.req('GET', '/api/state')).json.login, null);   // nothing running any more
+  assert.deepEqual((await s.req('GET', '/api/state')).json.login, { rush: null, lottery: null });   // nothing running any more
   s.close();
 });
 
@@ -367,5 +367,44 @@ test('the key file from Settings is passed to the publisher, and only its e-mail
   assert.deepEqual(got, ['{"private_key":"secret"}']);
   await s.req('POST', '/api/ticket/key/remove', {});
   assert.equal(info, null);
+  s.close();
+});
+
+const box = (name, log) => ({ enabled: () => true, status: () => ({ enabled: true, key: name }), getCode: async () => { log.push(name); return '111222'; }, save: async (b) => log.push(['save', name, b.key]), clear: () => log.push(['clear', name]) });
+
+test('rush accounts and lottery accounts each use their own AYCD key', async () => {
+  const log = [];
+  const s = await start({ inbox: box('rush', log), lotteryInbox: box('lottery', log) });
+  await s.req('POST', '/api/login/auto', { emails: ['l@x.com'], use: 'lottery' });
+  await s.req('POST', '/api/login/auto', { emails: ['r@x.com'], use: 'rush' });
+  await s.req('POST', '/api/inbox', { kind: 'lottery', key: 'K2' });
+  await s.req('POST', '/api/inbox/clear', { kind: 'rush' });
+  assert.deepEqual(log, ['lottery', 'rush', ['save', 'lottery', 'K2'], ['clear', 'rush']]);
+  assert.deepEqual((await s.req('GET', '/api/state')).json.inbox, { rush: { enabled: true, key: 'rush' }, lottery: { enabled: true, key: 'lottery' } });
+  s.close();
+});
+
+test('automatic login asks for no code when the account only had to be added to the other tab', async () => {
+  const log = [];
+  const s = await start({ inbox: box('rush', log), lotteryInbox: box('lottery', log) });
+  s.client.loginRequest = async () => ({ added: true });
+  const r = await s.req('POST', '/api/login/auto', { emails: ['me@x.com'], use: 'lottery' });
+  assert.equal(r.json.results[0].ok, true);
+  assert.deepEqual(log, []);
+  s.close();
+});
+
+test('removing all of one tab deletes its own accounts and keeps the shared ones for the other', async () => {
+  const s = await start();
+  s.store.accounts = [{ id: 'r', use: 'rush' }, { id: 'l', use: 'lottery' }, { id: 'b' }];
+  s.client.accounts = () => s.store.accounts.map((a) => ({ id: a.id, use: a.use || 'both' }));
+  s.client.setUse = async (ids, use) => { for (const a of s.store.accounts) if (ids.includes(a.id)) a.use = use; };
+  s.store.plan.armed = true;
+  assert.equal((await s.req('POST', '/api/accounts/clear', { kind: 'lottery' })).status, 200);
+  assert.deepEqual(s.store.accounts, [{ id: 'r', use: 'rush' }, { id: 'b', use: 'rush' }]);
+  assert.equal(s.store.plan.armed, true);
+  await s.req('POST', '/api/accounts/clear', { kind: 'rush' });
+  assert.deepEqual(s.store.accounts, []);
+  assert.equal(s.store.plan.armed, false);
   s.close();
 });

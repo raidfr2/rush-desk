@@ -114,3 +114,22 @@ test('a 6-digit number inside the full mail is never taken for the code', async 
   fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ key: KEY }));
   assert.equal(await createInbox({ dir, fetch, ...quick }).getCode('me@x.com'), '246810');
 });
+
+test('the lottery key starts as a copy of the key already saved, then is its own', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-aycd2-'));
+  fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ key: KEY }));
+  const make = () => createInbox({ dir, name: 'inbox-lottery.json', seed: 'inbox.json' });
+  const lottery = make();
+  assert.equal(lottery.status().key, KEY);
+  lottery.clear();
+  assert.equal(make().enabled(), false);                 // a removed key does not come back after a restart
+  assert.equal(createInbox({ dir }).status().key, KEY);  // the rush key is untouched
+});
+
+test('with no key saved yet, a rush key saved later is not copied to the lottery', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-aycd3-'));
+  const make = () => createInbox({ dir, name: 'inbox-lottery.json', seed: 'inbox.json' });
+  assert.equal(make().enabled(), false);
+  fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ key: KEY }));
+  assert.equal(make().enabled(), false);
+});

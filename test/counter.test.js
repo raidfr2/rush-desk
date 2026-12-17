@@ -116,3 +116,11 @@ test('the page is told when the next count is', async () => {
   await s.go('10T14:00');
   assert.equal(s.c.snapshot().nextScan, utc('11T13:59'));
 });
+
+test('with no account set for one kind, the other is still counted', async () => {
+  const none = () => Promise.reject(Object.assign(new Error('No active account is set to Lottery'), { noAccount: true }));
+  const { c, client } = setup([{ id: '1', name: 'Six' }], {});
+  client.lottery = none;
+  await c.scan();
+  assert.equal(c.snapshot().lastError, '');
+});

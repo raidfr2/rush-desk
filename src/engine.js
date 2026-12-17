@@ -12,6 +12,7 @@ class HoldError extends Error { constructor(kind, message) { super(message); thi
  */
 function createEngine({ api, store, checkout, settings, now = Date.now, log, trace = () => {}, deviceActive = () => true }) {
   const cache = new Map(), unlocked = new Set(), noted = new Set(), status = {};
+  const carted = new Set();   // showtimes that answered "seats are in other carts": asked again only while tickets are listed
   let restUntil = 0, restWhy = '', upcoming = null, headline = 'Starting', queue = Promise.resolve(), timer = null, stopped = true;
   const locked = (fn) => { const p = queue.then(fn); queue = p.catch(() => {}); return p; };
   const holdsMap = () => (store.state.holds || (store.state.holds = {}));
@@ -122,6 +123,7 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
       return ms;
     }
     if (!api.loggedIn()) { headline = (api.hasAccounts && api.hasAccounts()) ? 'Activate an account' : 'Log in first'; return pause(s.idleMs, (api.hasAccounts && api.hasAccounts()) ? 'no account is active (Idle check)' : 'not logged in (Idle check)'); }
+    if (!api.activeAccounts().length) { headline = 'No account set to Rush'; return pause(s.idleMs, 'no active account is set to Rush (Idle check)'); }
     if (!store.plan.armed) { headline = 'Plan is off'; return pause(s.idleMs, 'the plan is off (Idle check)'); }
     if (!deviceActive()) { headline = 'Paused on this device'; return pause(s.idleMs, 'another device is set as the active one (Settings)'); }
     if (restUntil > now()) { headline = 'Pausing'; return pause(restUntil - now(), restWhy); }
@@ -159,6 +161,24 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
         }
         const early = win.opensAt * 1000 > now();
         const seats = win.seats == null ? '' : ` · ${win.seats} seats left`;
+        if (show.stopNoSeats && win.seats != null && Number(win.seats) <= 0) {
+          status[showId] = `${win.time}: no seats left, not sending holds`;
+          once('noseats ' + id, `${full}: no seats left, no hold requests sent (Stop sending holds when no seats left is on for this show)`);
+          return;
+        }
+        const soldOut = (w) => w.seats != null && Number(w.seats) <= 0;
+        // The seat count as it is now: the list is read again once it is older than "Refresh seat counts".
+        const noneLeft = async () => {
+          try { return soldOut((await windows(showId)).find((w) => w.showtimeId === id) || win); }
+          catch { return soldOut(win); }
+        };
+        if (carted.has(id) && soldOut(win)) {
+          status[showId] = `${win.time}: seats are in other carts and none are left, trying again when one is free`;
+          once('carted ' + id, `${full}: no tickets left, so no retry until one is listed again (Retry when seats are in other carts)`);
+          waits.push({ ms: s.retryBusyMs, why: `${label}: looking for a ticket to come back (Retry when seats are in other carts)` });
+          return;
+        }
+        noted.delete('carted ' + id);   // tickets again: say it once more the next time they run out
         status[showId] = `${win.time}: ${early ? 'opens soon, trying' : 'open, trying'}${seats}`;
         // Try this window on every account that is still free and allowed to hold it.
         // Carts still needed x "Requests per needed cart" are asked for at the same time, each on its own account.
@@ -191,6 +211,7 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
               rest(s.rateLimitMs, why); log('error', 'TodayTix says too many requests, resting'); trace('error', said + '. Everything rests');
               return { rate: why };
             }
+            if (e.kind === 'busy') carted.add(id);
             if (e.kind === 'busy') retry(s.retryBusyMs, 'Retry when seats are in other carts', 'Not counted as a failure');
             else if (e.kind === 'terminal') { const f = (store.state.fails || (store.state.fails = {})); (f[a.id] || (f[a.id] = {}))[id] = s.maxFails; store.save(); log('info', `${show.name} ${win.time} (${a.email || a.id}): ${e.message}`); trace('error', said + '. This performance is left alone for this account'); }
             else if (e.kind === 'net' || !e.kind) retry(s.errorBackoffMs, 'Wait after a connection error', 'Not counted as a failure');
@@ -218,6 +239,7 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
           const rate = results.find((r) => r.rate);
           if (rate) { rateWhy = rate.rate; return; }
           results.forEach((r, i) => { if (r.held) lastHold = { hold: r.held, label }; else free.push(batch[i]); });   // an account that did not land a cart is free again
+          if (carted.has(id) && await noneLeft()) break;   // nothing left to get: the other accounts are not asked either
         }
       });
       jobs.push(Promise.all(attempts).then(() => {
@@ -257,7 +279,7 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
     },
     holdNow: ({ showId, name, window: win, want, accountId }) => locked(async () => {
       const free = freeAccounts();
-      if (!free.length) throw new HoldError('terminal', Object.keys(liveHolds()).length ? 'Every active account already has a hold. Pay one or press Finished first.' : 'Activate at least one account');
+      if (!free.length) throw new HoldError('terminal', Object.keys(liveHolds()).length ? 'Every active rush account already has a hold. Pay one or press Finished first.' : 'No active account is set to Rush (Rush accounts tab)');
       // A named account is used as it is. Otherwise a RANDOM free account, one that has not already taken this performance
       // first; when TodayTix says that account cannot take it (it already took rush), the next random one is tried.
       let order;
@@ -281,7 +303,7 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
       trace('error', `${name} ${win.time}: "Hold now" is not retried`);
       throw last;
     }),
-    forget: () => { cache.clear(); unlocked.clear(); noted.clear(); for (const k of Object.keys(status)) delete status[k]; },   // a rest in progress stays
+    forget: () => { cache.clear(); unlocked.clear(); noted.clear(); carted.clear(); for (const k of Object.keys(status)) delete status[k]; },   // a rest in progress stays
     state: () => ({ headline, shows: { ...status }, next: upcoming }),
     start() { stopped = false; trace('info', 'Bot started'); run(); },
     stop() { stopped = true; clearTimeout(timer); },

@@ -130,7 +130,13 @@ button.ghost:hover{color:var(--text)}
 <script>
 const $ = (s) => document.querySelector(s);
 const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-let S = null, tab = 'plan', query = '', seenHolds = new Set(), seenWins = null, skew = 0, loginStep = 1, loginRows = [], drawn = 0;   // loginRows: [{ email, error, code }] waiting for a code
+let S = null, tab = 'plan', query = '', seenHolds = new Set(), seenWins = null, skew = 0, drawn = 0;
+// The Rush accounts and Lottery accounts tabs. Each keeps its own ticked accounts and its own login form:
+// draft is the e-mails typed, rows are [{ email, error, code }] waiting for a code.
+const KINDS = { rush: { tab: 'rushacc', name: 'Rush' }, lottery: { tab: 'lotteryacc', name: 'Lottery' } };
+const picked = { rush: new Set(), lottery: new Set() };
+const forms = { rush: { step: 1, rows: [], draft: '' }, lottery: { step: 1, rows: [], draft: '' } };
+const kindOfTab = () => (tab === KINDS.lottery.tab ? 'lottery' : 'rush');
 let paused = false;                      // detailed log frozen for reading
 let showCache = {};                      // show list per city
 const closedShows = new Set();           // every show is unfolded; these were folded by hand
@@ -151,7 +157,8 @@ async function api(route, body) {
 }
 function toast(text) { const t = $('#toast'); t.textContent = text; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => (t.style.display = 'none'), 4000); }
 // Work that takes a while (publishing) shows as a card at the top, like the hold card. It can be minimized.
-const jobs = new Map(); let jobSeq = 0, loginUi = null;   // loginUi: the job card of a running automatic login
+const jobs = new Map(); let jobSeq = 0;
+const loginUi = { rush: null, lottery: null };   // the job cards of running automatic logins
 function jobsDraw() {
   $('#jobs').innerHTML = [...jobs.values()].map((j) => `<div class="card job ${j.state}${j.min ? ' min' : ''}">
     ${j.state === 'running' ? '<span class="spin" aria-hidden="true"></span>' : ''}
@@ -211,7 +218,10 @@ async function refreshOnce() {
   if (seenWins && ws.some((w) => !seenWins.has(w.key))) { if (S.settings.sound) beep(); toast('A lottery win came in: see Won lottery'); }
   seenWins = new Set(ws.map((w) => w.key));
   seenHolds = new Set(hs.map((h) => h.holdId));
-  if (loginUi && S.login) loginUi.job.update(`Logging in ${S.login.done}/${S.login.total}`, `${S.login.ok} added${S.login.running ? `, ${S.login.running} in progress right now` : ''}. Asking for each code and reading it from the mailbox.`);
+  for (const kind in KINDS) {
+    const l = S.login && S.login[kind];
+    if (loginUi[kind] && l) loginUi[kind].update(`${KINDS[kind].name}: logging in ${l.done}/${l.total}`, `${l.ok} added${l.running ? `, ${l.running} in progress right now` : ''}. Asking for each code and reading it from the mailbox.`);
+  }
   if (tab === 'proxies') { proxyTestDraw(); proxyUsageDraw(); }
   header(); holdCard();
   if (tab === 'won') wonView();
@@ -221,9 +231,9 @@ async function refreshOnce() {
   if (tab === 'detail') { nextLine(); if (!paused) await detailLines(); }
 }
 function header() {
-  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['lottery', 'Lottery'], ['won', 'Won lottery'], ['counter', 'Counter'], ['requests', 'Requests'], ['gift', 'Gift cards'], ['accounts', 'Accounts' + ((S.accounts || []).length ? ` (${S.accounts.length})` : '')]];
+  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['lottery', 'Lottery'], ['won', 'Won lottery'], ['counter', 'Counter'], ['requests', 'Requests'], ['gift', 'Gift cards'], ...Object.entries(KINDS).map(([kind, k]) => { const n = (S.accounts || []).filter((a) => usableFor(a, kind)).length; return [k.tab, k.name + ' accounts' + (n ? ` (${n})` : '')]; })];
   // One icon per tab, before its name.
-  const icons = { plan: '📋', shows: '🎭', tickets: '🎟️', settings: '⚙️', proxies: '🌐', log: '📜', detail: '🔍', lottery: '🎰', won: '🏆', counter: '🔢', requests: '📡', gift: '🎁', accounts: '👤' };
+  const icons = { plan: '📋', shows: '🎭', tickets: '🎟️', settings: '⚙️', proxies: '🌐', log: '📜', detail: '🔍', lottery: '🎰', won: '🏆', counter: '🔢', requests: '📡', gift: '🎁', rushacc: '👤', lotteryacc: '👥' };
   render($('#nav'), tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}"><span class="ico" aria-hidden="true">${icons[k] || '•'}</span>${l}</button>`).join(''));
   render($('#headline'), esc(S.headline));
   const up = S.update && S.update.ready ? `<span class="mut">Version ${esc(S.update.latest)} is installed.</span> <button data-a="restart" class="pri">Restart to use it</button> ` : '';
@@ -243,7 +253,7 @@ function holdCard() {
 function tickCounts() { document.querySelectorAll('#hold .count').forEach((el) => { el.textContent = left(Number(el.dataset.expires) - Date.now() - skew); }); }
 
 function go(next) { tab = next; draw(); header(); }
-function draw() { drawn++; lastHtml.delete($('#main')); ({ plan: planView, shows: showsView, tickets: ticketsView, settings: settingsView, log: logView, detail: detailView, accounts: accountsView, proxies: proxiesView, gift: giftView, lottery: lotteryView, won: wonView, counter: counterView, requests: requestsView })[tab](); }
+function draw() { drawn++; lastHtml.delete($('#main')); ({ plan: planView, shows: showsView, tickets: ticketsView, settings: settingsView, log: logView, detail: detailView, accounts: accountsView, proxies: proxiesView, gift: giftView, lottery: lotteryView, won: wonView, counter: counterView, requests: requestsView, rushacc: () => accountsView('rush'), lotteryacc: () => accountsView('lottery') })[tab](); }
 
 /** Six showtime requests at most at the same time: with every show unfolded there are dozens to ask for. */
 function winTurn(job) {
@@ -272,9 +282,10 @@ async function planView() {
     const times = [...new Set([...list.map((w) => w.time), ...Object.keys(show.cells).filter((k) => k !== 'any')])].sort();
     const select = (t) => `<select data-cell="${id}" data-time="${esc(t)}" data-name="${esc(show.name)}">${choices.map(([v, l]) => `<option value="${v}" ${String(show.cells[t] ?? '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
     const carts = `<label class="mut">Carts <select data-carts="${id}" title="How many holds (carts) to place for this show each day, per account">${[['', 'No limit'], ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4']].map(([v, l]) => `<option value="${v}" ${String(show.carts || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
-    const multi = `<label class="mut">Priority <select data-multiplier="${id}" title="Requests per needed cart for this show. A higher number also gets the free accounts first.">${[['', `From Settings (×${Math.max(1, S.settings.cartMultiplier || 1)})`], ...[1, 2, 3, 4, 5, 6, 8, 10].map((n) => [String(n), '×' + n])].map(([v, l]) => `<option value="${v}" ${String(show.multiplier || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
+    const multi = `<label class="mut">Priority <input type="number" min="1" max="50" step="1" data-multiplier="${id}" value="${show.multiplier || ''}" placeholder="×${Math.max(1, S.settings.cartMultiplier || 1)}" title="Requests per needed cart for this show (a number, 1 to 50; empty = From Settings). A higher number also gets the free accounts first." style="width:70px"></label>`;
+    const noSeats = `<label class="mut"><input type="checkbox" data-no-seats="${id}" ${show.stopNoSeats ? 'checked' : ''}> Stop sending holds when no seats left</label>`;
     const cartSel = (t) => `<select data-cart-time="${id}" data-time="${esc(t)}" title="Most carts for this time, all accounts together">${[['', 'No limit'], ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4']].map(([v, l]) => `<option value="${v}" ${String((show.cartTimes || {})[t] || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-    return `<div class="card"><div class="row"><span class="row" style="justify-content:flex-start;gap:4px">${starBtn(id)}<b>${esc(show.name)}</b></span><div class="row">${multi}${carts}<button data-a="remove" data-id="${id}">Remove</button></div></div>
+    return `<div class="card"><div class="row"><span class="row" style="justify-content:flex-start;gap:4px">${starBtn(id)}<b>${esc(show.name)}</b></span><div class="row">${multi}${noSeats}${carts}<button data-a="remove" data-id="${id}">Remove</button></div></div>
       <div class="mut">${esc(S.shows?.[id] || err || '')}</div><div class="scroll"><table><tr><th>Any time</th>${times.map((t) => `<th>${esc(t.slice(0, 5))}</th>`).join('')}</tr><tr><td>${select('any')}</td>${times.map((t) => `<td>${select(t)}</td>`).join('')}</tr><tr><td class="mut">Carts at time</td>${times.map((t) => `<td>${cartSel(t)}</td>`).join('')}</tr></table></div></div>`;
   }));
   if (mine !== drawn || tab !== 'plan') return;
@@ -400,7 +411,7 @@ const winRow = (w) => {
 function wonView() {
   const list = S.wins || [];
   $('#main').innerHTML = `<div class="row"><h2>Won lottery</h2></div>
-  <p class="mut">The app checks every active account's lottery entries once a minute. A win shows up here. Continue to checkout opens Chrome signed in as the account that won, on the show's TodayTix page. Nothing is bought until you pay there.</p>
+  <p class="mut">The app checks the lottery entries of every active account used for Lottery once a minute. A win shows up here. Continue to checkout opens Chrome signed in as the account that won, on the show's TodayTix page. Nothing is bought until you pay there.</p>
   <div id="winlist">${list.map(winRow).join('') || '<div class="card mut">No wins yet. Keep the app open: a win shows up here within a minute.</div>'}</div>`;
 }
 let lotteryCache = {};
@@ -439,7 +450,7 @@ async function lotteryTimes(id) {
   render(box(), list.length ? `<div class="times">${rows}
     <div class="row"><select id="ln-${id}">${Array.from({ length: max }, (_, i) => `<option value="${i + 1}" ${(f.n || '2') === String(i + 1) ? 'selected' : ''}>${i + 1} ticket${i ? 's' : ''}</option>`).join('')}</select>
       <input id="lp-${id}" placeholder="Phone number" value="${esc(f.phone || '')}"><input id="lc-${id}" placeholder="Country code (optional)" style="width:11em" value="${esc(f.cc || '')}"><input id="lu-${id}" placeholder="Pick-up name" value="${esc(f.name || '')}"></div>
-    <div class="row"><span class="mut">Applies with every active account.</span><button class="pri" data-a="lottoapply" data-id="${id}">Apply for lottery</button></div></div>` : '<div class="times mut">No performances are taking lottery entries right now.</div>');
+    <div class="row"><span class="mut">Applies with every active account used for Lottery (${(S.accounts || []).filter((x) => x.active && usableFor(x, 'lottery')).length}).</span><button class="pri" data-a="lottoapply" data-id="${id}">Apply for lottery</button></div></div>` : '<div class="times mut">No performances are taking lottery entries right now.</div>');
 }
 const starBtn = (id) => { const on = S.stars.includes(id); return `<button class="star ${on ? 'on' : ''}" data-a="star" data-id="${id}" aria-pressed="${on}" title="${on ? 'Remove star' : 'Star: keep at the top'}">${on ? '★' : '☆'}</button>`; };
 /** A star changed on any tab: redraw whichever list is on screen so it agrees everywhere. */
@@ -608,7 +619,7 @@ function settingsView() {
     ${last}</form><div id="extras">${extraCards()}</div>`;
 }
 function extraCards() {
-  return ticketKeyCard() + inboxCard() + syncCard();
+  return ticketKeyCard() + syncCard();
 }
 /** Redraws only these cards, so settings changed above but not saved yet are kept. */
 function drawExtras() { const box = $('#extras'); if (box) box.innerHTML = extraCards(); }
@@ -676,29 +687,41 @@ async function detailLines() {
   $('#dfile').textContent = 'Newest first. Everything is also saved to ' + d.file;
   render($('#dlist'), d.lines.map((e) => `<div class="line ${esc(e.type)}"><span class="mut">${stamp(e.at)}</span><span class="mut">${esc(e.type)}</span><span class="w">${esc(e.text)}${e.n > 1 ? ` <span class="mut">×${e.n}</span>` : ''}</span></div>`).join('') || '<div class="card mut">Nothing yet.</div>');
 }
-function accountsView() {
-  const list = S.accounts || [];
+const usableFor = (a, kind) => a.use === 'both' || a.use === kind;
+const useOptions = (use) => [['rush', 'Rush'], ['lottery', 'Lottery'], ['both', 'Both']].map(([v, l]) => `<option value="${v}" ${use === v ? 'selected' : ''}>${l}</option>`).join('');
+function accountsView(kind) {
+  const { name } = KINDS[kind], other = kind === 'rush' ? 'lottery' : 'rush', otherName = KINDS[other].name;
+  const list = (S.accounts || []).filter((a) => usableFor(a, kind)), ticked = picked[kind], form = forms[kind];
+  for (const id of ticked) if (!list.some((a) => a.id === id)) ticked.delete(id);
   const rows = list.map((a) => `<div class="card row">
-    <div><b>${esc(a.name || a.email)}</b><div class="mut">${esc(a.email)}${a.active ? '' : ' · inactive'}</div></div>
+    <label class="row" style="justify-content:flex-start"><input type="checkbox" data-pick="${esc(a.id)}" ${ticked.has(a.id) ? 'checked' : ''}><span><b>${esc(a.name || a.email)}</b><span class="mut" style="display:block">${esc(a.email)}${a.use === 'both' ? ' · also in ' + otherName : ''}${a.active ? '' : ' · inactive'}</span></span></label>
     <div class="row">
-      <label class="switch"><input type="checkbox" data-a="active" data-id="${esc(a.id)}" ${a.active ? 'checked' : ''}><span class="track"></span><span class="state">${a.active ? 'Active' : 'Inactive'}</span></label>
+      <label class="mut">Use for <select data-use-of="${esc(a.id)}">${useOptions(a.use)}</select></label>
+      <label class="switch" title="Off stops this account for rush and lottery"><input type="checkbox" data-a="active" data-id="${esc(a.id)}" ${a.active ? 'checked' : ''}><span class="track"></span><span class="state">${a.active ? 'Active' : 'Inactive'}</span></label>
       <button data-a="loginpage" data-id="${esc(a.id)}" title="Open Chrome signed in as this account">Login page</button>
-      <button class="ghost" data-a="removeacc" data-id="${esc(a.id)}">Remove</button>
+      <button class="ghost" data-a="removeacc" data-id="${esc(a.id)}">${a.use === 'both' ? 'Remove from ' + name : 'Remove'}</button>
     </div></div>`).join('');
-  const nActive = list.filter((a) => a.active).length;
-  $('#main').innerHTML = `<h2>Accounts <span class="mut" style="font-weight:400;font-size:14px">${list.length} logged in · ${nActive} active</span></h2><p class="mut">Every request is sent with one account, picked at random from the <b>active</b> ones. Turning an account off keeps it signed in but stops it being used.</p>
-    ${rows || '<div class="card mut">No accounts yet. Add one below.</div>'}
-    ${loginStep === 1
-      ? `<form id="login" class="card"><p class="mut">One e-mail per line (commas work too). Each one gets its own code.</p><textarea name="emails" rows="4" placeholder="you@mail.com&#10;other@mail.com" required></textarea><p class="mut" style="margin:10px 0 6px">An e-mail with no TodayTix account yet gets one created. Its name:</p><label class="row" style="justify-content:flex-start;gap:8px;margin-bottom:6px"><input type="checkbox" name="random" ${localStorage.getItem('rd-random') === "1" ? "checked" : ""}> Give new accounts a random name <span class="mut">(ignores the name fields)</span></label><div class="row" style="justify-content:flex-start"><input name="first" placeholder="First name" value="${esc(localStorage.getItem('rd-first') || '')}"><input name="last" placeholder="Last name" value="${esc(localStorage.getItem('rd-last') || '')}"></div><div class="row" style="justify-content:flex-start;margin-top:6px"><input name="password" type="text" autocomplete="off" spellcheck="false" placeholder="Password for new accounts (optional)"></div><p class="mut" style="margin:4px 0 0">Used only when an account is created. Empty means a random one. It is not saved.</p><div class="row" style="justify-content:flex-end;margin-top:8px"><button class="pri">${S.inbox && S.inbox.enabled ? 'Log in automatically' : 'Ask for code'}</button></div></form>`
-      : `<form id="login" class="card"><p class="mut">Type the code each e-mail was sent. Leave a row empty to skip it.</p>${loginRows.map((r, i) => `<div class="row login-row"><span>${esc(r.email)}</span>${r.error ? `<span class="bad">${esc(r.error)}</span>` : `<span><input name="code-${i}" placeholder="Code" autocomplete="one-time-code" value="${esc(r.code || '')}">${r.note ? ` <span class="bad">${esc(r.note)}</span>` : ''}</span>`}</div>`).join('')}<div class="row" style="justify-content:flex-end;margin-top:8px"><button type="button" data-a="again">Back</button><button class="pri">Log in</button></div></form>`}
-    <h3>App</h3><div class="row"><button data-a="quit">Quit Rush Desk</button><button class="ghost" data-a="logout">Remove all accounts</button></div>
+  const nActive = list.filter((a) => a.active).length, nShared = list.filter((a) => a.use === 'both').length;
+  const bulk = list.length ? `<div class="row" style="justify-content:flex-start;margin-bottom:10px"><label class="row" style="justify-content:flex-start;gap:8px"><input type="checkbox" data-pick-all ${ticked.size === list.length ? 'checked' : ''}> Select all</label><span class="mut" id="npicked">${ticked.size} selected</span><button data-a="setuse" data-use="${other}">Move to ${otherName}</button><button data-a="setuse" data-use="both">Use for both</button><button data-a="setuse" data-use="${kind}">${name} only</button></div>` : '';
+  const auto = S.inbox && S.inbox[kind] && S.inbox[kind].enabled;
+  const saved = (key) => localStorage.getItem(`rd-${key}-${kind}`) ?? localStorage.getItem('rd-' + key) ?? '';
+  $('#main').innerHTML = `<h2>${name} accounts <span class="mut" style="font-weight:400;font-size:14px">${list.length} logged in · ${nActive} active · ${nShared} also in ${otherName}</span></h2><p class="mut">${name} requests are sent only with the accounts on this tab. An account that is also on the ${otherName} accounts tab does both. Turning an account off keeps it signed in but stops it being used.</p>
+    ${inboxCard(kind)}
+    <h3>${name} list</h3>
+    ${bulk}${rows || `<div class="card mut">No ${name.toLowerCase()} accounts yet. Add one below.</div>`}
+    <h3>Add ${name.toLowerCase()} accounts</h3>
+    ${form.step === 1
+      ? `<form id="login" class="card"><p class="mut">One e-mail per line (commas work too). Each one gets its own code. An e-mail already on the ${otherName} accounts tab is added here without one.</p><textarea name="emails" rows="4" placeholder="you@mail.com&#10;other@mail.com" required>${esc(form.draft)}</textarea><p class="mut" style="margin:10px 0 6px">An e-mail with no TodayTix account yet gets one created. Its name:</p><label class="row" style="justify-content:flex-start;gap:8px;margin-bottom:6px"><input type="checkbox" name="random" ${saved('random') === '1' ? 'checked' : ''}> Give new accounts a random name <span class="mut">(ignores the name fields)</span></label><div class="row" style="justify-content:flex-start"><input name="first" placeholder="First name" value="${esc(saved('first'))}"><input name="last" placeholder="Last name" value="${esc(saved('last'))}"></div><div class="row" style="justify-content:flex-start;margin-top:6px"><input name="password" type="text" autocomplete="off" spellcheck="false" placeholder="Password for new accounts (optional)"></div><p class="mut" style="margin:4px 0 0">Used only when an account is created. Empty means a random one. It is not saved.</p><div class="row" style="justify-content:flex-end;margin-top:8px"><button class="pri">${auto ? 'Log in automatically' : 'Ask for code'}</button></div></form>`
+      : `<form id="login" class="card"><p class="mut">Type the code each e-mail was sent. Leave a row empty to skip it.</p>${form.rows.map((r, i) => `<div class="row login-row"><span>${esc(r.email)}</span>${r.error ? `<span class="bad">${esc(r.error)}</span>` : `<span><input name="code-${i}" placeholder="Code" autocomplete="one-time-code" value="${esc(r.code || '')}">${r.note ? ` <span class="bad">${esc(r.note)}</span>` : ''}</span>`}</div>`).join('')}<div class="row" style="justify-content:flex-end;margin-top:8px"><button type="button" data-a="again">Back</button><button class="pri">Log in</button></div></form>`}
+    <h3>App</h3><div class="row"><button data-a="quit">Quit Rush Desk</button><button class="ghost" data-a="clearacc" ${list.length ? '' : 'disabled'}>Remove all ${name.toLowerCase()} accounts</button></div>
     <p class="mut">Closing this window closes Rush Desk and stops the bot.</p>`;
 }
 
-function inboxCard() {
-  const i = S.inbox;
+/** The AYCD key of one accounts tab. */
+function inboxCard(kind) {
+  const i = S.inbox && S.inbox[kind];
   if (!i) return '';
-  return `<h3>E-mail codes</h3><div class="card"><p class="mut">With an AYCD Inbox key the login codes are read from the mailbox for you: you only type the e-mails and press Log in. ${i.enabled ? '<span class="ok">Key saved.</span>' : 'No key yet.'}</p>
+  return `<h3>${KINDS[kind].name} e-mail codes</h3><div class="card"><p class="mut">With an AYCD Inbox key the login codes are read from the mailbox for you: you only type the e-mails and press Log in. This key is used for ${kind} accounts only. ${i.enabled ? '<span class="ok">Key saved.</span>' : 'No key yet.'}</p>
     <div class="row"><input id="inboxkey" placeholder="Inbox-…" value="${esc(i.key || '')}" style="flex:1" autocomplete="off" spellcheck="false"><input id="inboxtpl" placeholder="Template id (optional)" value="${esc(i.templateId || '')}" style="width:14em"></div>
     <div class="row" style="justify-content:flex-end;margin-top:8px">${i.enabled ? '<button class="ghost" data-a="inboxclear">Remove key</button>' : ''}<button data-a="inboxsave">Save key</button></div></div>`;
 }
@@ -781,7 +804,8 @@ document.addEventListener('click', (e) => {
     const picked = [...document.querySelectorAll(`[data-lw="${id}"]:checked`)].map((x) => x.value);
     const body = { showtimeIds: picked, numSeats: $('#ln-' + id).value, phone: $('#lp-' + id).value, countryCode: $('#lc-' + id).value, pickupName: $('#lu-' + id).value };
     if (!picked.length) return toast('Pick at least one performance');
-    const accounts = (S.accounts || []).filter((x) => x.active).length;
+    const accounts = (S.accounts || []).filter((x) => x.active && usableFor(x, 'lottery')).length;
+    if (!accounts) return toast('No active account is set to Lottery. Set one on the Lottery accounts tab.');
     const gap = (S.settings.lotteryGapMinMs + S.settings.lotteryGapMaxMs) / 2, mins = Math.max(0, accounts - 1) * gap / 60e3;
     if (!confirm(`Enter the lottery for ${picked.length} performance(s), ${body.numSeats} ticket(s) each, with ${accounts} account(s), one after another with about ${Math.round(gap / 1000)} s between them (about ${mins < 1 ? 'under a minute' : Math.round(mins) + ' min'} in all)? If you win, the tickets are yours to pay for.`)) return;
     localStorage.setItem('rd-lottery', JSON.stringify({ n: body.numSeats, phone: body.phone, cc: body.countryCode, name: body.pickupName }));
@@ -814,13 +838,26 @@ document.addEventListener('click', (e) => {
   if (a === 'jobmin') { const j = jobs.get(Number(id)); if (j) { j.min = !j.min; jobsDraw(); } return; }
   if (a === 'jobclose') { jobs.delete(Number(id)); jobsDraw(); return; }
   if (a === 'qr') { openTickets.has(id) ? openTickets.delete(id) : openTickets.add(id); return renderTickets(); }
-  if (a === 'again') { loginStep = 1; loginRows = []; return draw(); }
+  if (a === 'again') { Object.assign(forms[kindOfTab()], { step: 1, rows: [] }); return draw(); }
+  if (a === 'setuse') {
+    const ticked = picked[kindOfTab()];
+    if (!ticked.size) return toast('Tick the accounts first');
+    return act(async () => { await api('accounts/use', { ids: [...ticked], use: b.dataset.use }); ticked.clear(); S = await api('state'); draw(); header(); toast('Saved'); });
+  }
   if (a === 'loginpage') return jobRun('Opening Chrome', 'Signing in as this account. If Chrome is not installed yet it is installed first, which takes a few minutes.', () => api('accounts/open', { id }), (r) => (r.installed ? 'Chrome installed and opened' : 'Chrome opened'));
-  if (a === 'removeacc') return act(async () => { await api('accounts/remove', { id }); S = await api('state'); draw(); toast('Account removed'); });
-  if (a === 'logout') { if (!confirm('Remove every account? Each one would have to be logged in again to be used.')) return; return act(async () => { await api('logout', {}); loginStep = 1; showCache = {}; S = await api('state'); draw(); }); }
+  if (a === 'removeacc') {
+    const kind = kindOfTab(), other = kind === 'rush' ? 'lottery' : 'rush';
+    const shared = (S.accounts || []).some((x) => x.id === id && x.use === 'both');   // shared: only taken off this tab
+    return act(async () => { await (shared ? api('accounts/use', { ids: [id], use: other }) : api('accounts/remove', { id })); S = await api('state'); draw(); header(); toast(shared ? `Removed from ${KINDS[kind].name}` : 'Account removed'); });
+  }
+  if (a === 'clearacc') {
+    const kind = kindOfTab(), { name } = KINDS[kind], other = kind === 'rush' ? 'Lottery' : 'Rush';
+    if (!confirm(`Remove every account from ${name}? Those also on the ${other} accounts tab stay there. The others are deleted and would have to be logged in again.`)) return;
+    return act(async () => { await api('accounts/clear', { kind }); Object.assign(forms[kind], { step: 1, rows: [] }); showCache = {}; S = await api('state'); draw(); header(); });
+  }
   if (a === 'ticketkeyremove') return act(async () => { await api('ticket/key/remove', {}); S = await api('state'); drawExtras(); toast('Key removed'); });
-  if (a === 'inboxsave') return act(async () => { await api('inbox', { key: $('#inboxkey').value, templateId: $('#inboxtpl').value }); S = await api('state'); drawExtras(); toast('AYCD key saved'); });
-  if (a === 'inboxclear') return act(async () => { await api('inbox/clear', {}); S = await api('state'); drawExtras(); toast('Key removed'); });
+  if (a === 'inboxsave') { const kind = kindOfTab(), key = $('#inboxkey').value, templateId = $('#inboxtpl').value; return act(async () => { await api('inbox', { kind, key, templateId }); S = await api('state'); draw(); toast(`${KINDS[kind].name} AYCD key saved`); }); }
+  if (a === 'inboxclear') { const kind = kindOfTab(); return act(async () => { await api('inbox/clear', { kind }); S = await api('state'); draw(); toast('Key removed'); }); }
   if (a === 'syncnow') return act(async () => { const r = await api('sync/now', {}); S = await api('state'); drawExtras(); toast(r.error ? r.error : 'Synced'); });
   if (a === 'checkupdate') return act(async () => { const r = await api('update/check', {}); S = await api('state'); drawExtras(); toast(r.error ? r.error : r.ready ? 'Update installed' : 'You have the latest version'); });
   if (a === 'restart') return act(async () => { await api('update/restart', {}); document.body.innerHTML = '<main><h2>Restarting Rush Desk…</h2><p class="mut">The new version opens in a few seconds.</p></main>'; });
@@ -839,6 +876,19 @@ document.addEventListener('change', (e) => {
   const acc = e.target.closest('input[data-a="active"]');
   if (acc) { syncAccountSwitch(acc); return act(async () => { await api('accounts/toggle', { id: acc.dataset.id, active: acc.checked }); S = await api('state'); draw(); }); }
   if (e.target.closest('#form')) { if (e.target.type === 'checkbox') syncSwitch(e.target); markDirty(true); }
+  if (e.target.matches('[data-pick], [data-pick-all]')) {
+    const boxes = [...document.querySelectorAll('[data-pick]')];
+    if (e.target.matches('[data-pick-all]')) boxes.forEach((x) => { x.checked = e.target.checked; });
+    const ticked = picked[kindOfTab()];
+    boxes.forEach((x) => (x.checked ? ticked.add(x.dataset.pick) : ticked.delete(x.dataset.pick)));
+    $('#npicked').textContent = ticked.size + ' selected';
+    $('[data-pick-all]').checked = ticked.size === boxes.length;
+    return;
+  }
+  const useOf = e.target.closest('[data-use-of]');
+  if (useOf) return act(async () => { await api('accounts/use', { ids: [useOf.dataset.useOf], use: useOf.value }); S = await api('state'); draw(); header(); toast('Saved'); });
+  const ns = e.target.closest('[data-no-seats]');
+  if (ns) return act(async () => { await api('plan/no-seats', { showId: ns.dataset.noSeats, on: ns.checked }); S = await api('state'); toast('Saved'); });
   const k = e.target.closest('[data-carts]');
   if (k) return act(async () => { await api('plan/carts', { showId: k.dataset.carts, carts: k.value }); S = await api('state'); toast('Saved'); });
   const mu = e.target.closest('[data-multiplier]');
@@ -849,7 +899,8 @@ document.addEventListener('change', (e) => {
   if (c) act(async () => { await api('plan/cell', { showId: c.dataset.cell, time: c.dataset.time, name: c.dataset.name, value: c.value === '' ? null : c.value }); toast('Saved'); });
 });
 document.addEventListener('input', (e) => {
-  if (e.target.id === 'q') { query = e.target.value; tab === 'lottery' ? lotteryList() : showList(); }
+  if (e.target.name === 'emails') forms[kindOfTab()].draft = e.target.value;   // kept while you look at the other tab
+  else if (e.target.id === 'q') { query = e.target.value; tab === 'lottery' ? lotteryList() : showList(); }
   else if (e.target.closest('#form')) markDirty(true);
 });
 document.addEventListener('submit', (e) => {
@@ -862,44 +913,52 @@ document.addEventListener('submit', (e) => {
     for (const x of S.fields) { const el = f.elements[x.key]; body[x.key] = x.type === 'toggle' ? el.checked : el.value; }
     return act(async () => { await api('settings', body); S = await api('state'); settingsView(); toast('Settings saved'); });
   }
-  if (f.id === 'login') return act(async () => {
-    if (loginStep === 1) {
-      const emails = [...new Set(f.elements.emails.value.split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean))];
-      if (!emails.length) throw new Error('Enter at least one e-mail');
-      const firstName = f.elements.first.value.trim(), lastName = f.elements.last.value.trim();
-      localStorage.setItem('rd-first', firstName); localStorage.setItem('rd-last', lastName);
-      const randomName = f.elements.random.checked;
-      const password = f.elements.password.value.trim();
-      localStorage.setItem('rd-random', randomName ? '1' : '0');
-      if (S.inbox && S.inbox.enabled) {
-        const job = startJob(`Logging in 0/${emails.length}`, 'Asking for each code and reading it from the mailbox. This can take a minute or two.');
-        loginUi = { job, total: emails.length };
-        return api('login/auto', { emails, firstName, lastName, randomName, password }).then(async (r) => { S = await api('state'); showCache = {}; return r; }).then(
-          (r) => { const bad = r.results.filter((x) => !x.ok); loginUi = null; draw(); job.done(bad.length ? `${r.results.length - bad.length} of ${r.results.length} logged in. ${bad[0].email}: ${bad[0].error}` : `${r.results.length} account${r.results.length === 1 ? '' : 's'} logged in`); },
-          (e) => { loginUi = null; job.fail(e.message); });
+  if (f.id === 'login') {
+    const kind = kindOfTab(), form = forms[kind], { name } = KINDS[kind];
+    return act(async () => {
+      if (form.step === 1) {
+        const emails = [...new Set(f.elements.emails.value.split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean))];
+        if (!emails.length) throw new Error('Enter at least one e-mail');
+        const firstName = f.elements.first.value.trim(), lastName = f.elements.last.value.trim();
+        localStorage.setItem(`rd-first-${kind}`, firstName); localStorage.setItem(`rd-last-${kind}`, lastName);
+        const randomName = f.elements.random.checked;
+        const password = f.elements.password.value.trim();
+        localStorage.setItem(`rd-random-${kind}`, randomName ? '1' : '0');
+        const body = { emails, firstName, lastName, randomName, password, use: kind };
+        if (S.inbox[kind] && S.inbox[kind].enabled) {
+          const job = startJob(`${name}: logging in 0/${emails.length}`, 'Asking for each code and reading it from the mailbox. This can take a minute or two.');
+          loginUi[kind] = job;
+          return api('login/auto', body).then(async (r) => { S = await api('state'); showCache = {}; return r; }).then(
+            (r) => { const bad = r.results.filter((x) => !x.ok); loginUi[kind] = null; form.draft = bad.map((x) => x.email).join('\n'); draw(); header(); job.done(bad.length ? `${r.results.length - bad.length} of ${r.results.length} logged in. ${bad[0].email}: ${bad[0].error}` : `${r.results.length} account${r.results.length === 1 ? '' : 's'} logged in`); },
+            (e) => { loginUi[kind] = null; job.fail(e.message); });
+        }
+        const { results } = await api('login/request', body);
+        const added = results.filter((r) => r.added).length;
+        form.rows = results.filter((r) => !r.added).map((r) => ({ email: r.email, error: r.ok ? '' : r.error }));
+        form.step = form.rows.length ? 2 : 1;
+        form.draft = '';
+        if (added) { S = await api('state'); header(); }
+        const failed = results.filter((r) => !r.ok).length;
+        const sent = form.rows.length - failed;
+        toast([added ? `${added} added from the other tab` : '', sent ? 'Codes sent' : '', failed ? `${failed} failed, see below` : ''].filter(Boolean).join('. '));
+        return draw();
       }
-      const { results } = await api('login/request', { emails, firstName, lastName, randomName, password });
-      loginRows = results.map((r) => ({ email: r.email, error: r.ok ? '' : r.error }));
-      loginStep = 2;
-      const failed = results.filter((r) => !r.ok).length;
-      toast(failed ? `Code asked for ${results.length - failed} of ${results.length}. ${failed} failed, see below.` : 'Codes sent');
-      return draw();
-    }
-    // Save the codes typed so far, so a failed row does not lose the others.
-    loginRows.forEach((r, i) => { if (!r.error) r.code = (f.elements['code-' + i]?.value || '').trim(); });
-    const todo = loginRows.filter((r) => !r.error && r.code);
-    if (!todo.length) throw new Error('Type at least one code');
-    let added = 0;
-    for (const r of todo) {
-      try { await api('login/verify', { email: r.email, code: r.code }); r.done = true; added++; r.note = ''; }
-      catch (e) { r.note = e.message; }
-    }
-    loginRows = loginRows.filter((r) => !r.done);
-    if (added) { showCache = {}; S = await api('state'); }
-    if (!loginRows.length) { loginStep = 1; go('accounts'); toast(added === 1 ? 'Account added' : `${added} accounts added`); return; }
-    draw();
-    toast(added ? `${added} added, the rest need attention` : 'No account added. See the errors below.');
-  });
+      // Save the codes typed so far, so a failed row does not lose the others.
+      form.rows.forEach((r, i) => { if (!r.error) r.code = (f.elements['code-' + i]?.value || '').trim(); });
+      const todo = form.rows.filter((r) => !r.error && r.code);
+      if (!todo.length) throw new Error('Type at least one code');
+      let added = 0;
+      for (const r of todo) {
+        try { await api('login/verify', { email: r.email, code: r.code }); r.done = true; added++; r.note = ''; }
+        catch (e) { r.note = e.message; }
+      }
+      form.rows = form.rows.filter((r) => !r.done);
+      if (added) { showCache = {}; S = await api('state'); }
+      if (!form.rows.length) form.step = 1;
+      draw(); header();
+      toast(form.step === 1 ? (added === 1 ? 'Account added' : `${added} accounts added`) : added ? `${added} added, the rest need attention` : 'No account added. See the errors below.');
+    });
+  }
 });
 
 setInterval(refresh, 1000);
@@ -914,7 +973,7 @@ addEventListener('pagehide', sayBye);
 addEventListener('beforeunload', sayBye);
 addEventListener('pageshow', () => pageMsg('open'));
 setInterval(tickCounts, 250);
-refresh().then(() => { if (!S.loggedIn) tab = 'accounts'; header(); draw(); });
+refresh().then(() => { if (!S.loggedIn) tab = KINDS.rush.tab; header(); draw(); });
 </script>
 </body>
 </html>
