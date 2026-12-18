@@ -105,8 +105,4 @@ server.listen(PORT, '127.0.0.1', () => {
   setTimeout(count, 20e3).unref(); setInterval(count, 15e3).unref();
   const update = () => updater.check().then((s) => { if (s.error) note('update: ' + s.error); else if (s.ready) note('update ' + s.latest + ' installed, starts on next launch'); });
   setTimeout(update, 5e3).unref(); setInterval(update, 30 * 60e3).unref();
-  // Once, when Rush Desk starts: check the tickets the accounts already own, so My shows is ready and the log says what was found.
-  setTimeout(() => client.orders().then(
-    (r) => note(`my shows: ${r.orders.length} ticket order(s) found at start${r.errors && r.errors.length ? `, ${r.errors.length} account(s) could not be read` : ''}`),
-    (e) => note('my shows at start: ' + e.message)), 8e3).unref();
 });

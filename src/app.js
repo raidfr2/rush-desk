@@ -207,13 +207,13 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     const linksFor = (o) => Array.from({ length: o.barcodes?.length || 0 }, (_, t) => publisher.url(`${o.id}-${t}`)).filter(Boolean);
     return { upcoming, linksFor, linkError };
   }
-  const orderById = async (id) => (await client.orders()).orders.find((o) => o.id === id);
+  const orderById = async (id) => checkedOrders().find((o) => o.id === id);
   /** The order behind a ticket request, and how many tickets (barcodes) it has. */
   const ticketFor = async (b) => {
     const id = String(b.id || '');
     if (!/^\d+$/.test(id)) throw new Error('bad ticket');
     const order = await orderById(id);
-    if (!order) throw new Error('That ticket is no longer on these accounts');
+    if (!order) throw new Error('That ticket is not in the last check. Open My shows and press Check now.');
     return { id, order, n: order.barcodes?.length || 1 };
   };
 
