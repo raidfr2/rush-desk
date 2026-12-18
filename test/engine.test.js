@@ -6,7 +6,7 @@ const { clean } = require('../src/settings');
 function setup(opts = {}) {
   const { want = 2, win = {}, answers = [], settings = {}, armed = true, accounts = [{ id: 'a1', email: 'a@b.c' }] } = opts;
   let t = 1_000_000_000_000;
-  const calls = { hold: [], account: [], unlock: [], windows: 0, opened: [] };
+  const calls = { hold: [], account: [], unlock: [], windows: 0, opened: [], trashed: [] };
   const window = { showtimeId: 'w1', date: '2026-12-02', time: '19:00', opensAt: t / 1000 - 10, closesAt: t / 1000 + 3600, seats: 8, minTickets: 1, maxTickets: 2, ...win };
   const api = {
     loggedIn: () => true,
@@ -20,6 +20,7 @@ function setup(opts = {}) {
       return { holdId: 'h-' + accountId, expiresAt: t + 290e3, url: 'u', accountId, email: acc && acc.email };
     },
     unlock: async (id) => { calls.unlock.push(id); },
+    trash: (id, why) => { calls.trashed.push([id, why]); const i = accounts.findIndex((x) => x.id === id); if (i >= 0) accounts.splice(i, 1); return true; },
   };
   const store = { plan: { armed, shows: { s1: { name: 'Show', cells: { '19:00': want } } } }, state: { done: {}, fails: {}, holds: {}, carts: {} }, save() {} };
   const s = clean(settings);
@@ -255,4 +256,15 @@ test('seats in other carts with tickets left is retried; with none left the othe
   const none = setup({ want: 1, accounts, win: { seats: 0 }, answers: ['busy', 'busy', 'busy'] });
   await none.engine.tick();
   assert.equal(none.calls.hold.length, 1);
+});
+
+test('an account TodayTix cannot process is moved to the trash and the next account takes the cart', async () => {
+  const accounts = [{ id: 'bad', email: 'bad@b.c' }, { id: 'good', email: 'good@b.c' }];
+  const { engine, store, calls } = setup({ want: 1, accounts: [...accounts], answers: ['trash'] });
+  await engine.tick();
+  assert.deepEqual(calls.trashed.map((x) => x[0]), [calls.account[0]]);   // the account that was refused is trashed, once
+  await engine.tick();
+  assert.equal(calls.trashed.length, 1);
+  assert.equal(Object.keys(store.state.holds).length, 1);                  // the other account still holds a cart
+  assert.notEqual(Object.keys(store.state.holds)[0], calls.trashed[0][0]);
 });

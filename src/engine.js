@@ -2,7 +2,7 @@
 const { wantFor, seatSizes, cleanCarts } = require('./plan');
 const { span, clock } = require('./span');
 
-/** kind: busy (other carts) | terminal (sold out, closed, bought) | seats (that count refused) | refused | rate | net */
+/** kind: busy (other carts) | terminal (sold out, closed, bought) | seats (that count refused) | refused | rate | net | trash (this account cannot transact) */
 class HoldError extends Error { constructor(kind, message) { super(message); this.kind = kind; } }
 
 /**
@@ -206,6 +206,12 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
               trace('fail', `${said}. ${note}; retry in ${span(ms)} (${setting})`);
               waits.push({ ms, why: `retrying ${label} (${setting})` });
             };
+            if (e.kind === 'trash') {
+              api.trash?.(a.id, e.message);
+              log('error', `${a.email || a.id} moved to Trash accounts: ${e.message}`);
+              trace('error', `${said}. This account is moved to the Trash accounts tab and is not used again`);
+              return { trashed: true };
+            }
             if (e.kind === 'rate') {
               const why = 'TodayTix said too many requests (Wait when told to slow down)';
               rest(s.rateLimitMs, why); log('error', 'TodayTix says too many requests, resting'); trace('error', said + '. Everything rests');
@@ -238,7 +244,7 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
           const results = await Promise.all(batch.map(one));
           const rate = results.find((r) => r.rate);
           if (rate) { rateWhy = rate.rate; return; }
-          results.forEach((r, i) => { if (r.held) lastHold = { hold: r.held, label }; else free.push(batch[i]); });   // an account that did not land a cart is free again
+          results.forEach((r, i) => { if (r.held) lastHold = { hold: r.held, label }; else if (!r.trashed) free.push(batch[i]); });   // an account that did not land a cart is free again
           if (carted.has(id) && await noneLeft()) break;   // nothing left to get: the other accounts are not asked either
         }
       });
@@ -296,7 +302,8 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
         catch (e) {
           last = e;
           trace('error', `${name} ${win.time}${a.email ? ' (' + a.email + ')' : ''}: ${e.message}`);
-          if (!['terminal', 'refused', 'seats'].includes(e.kind) || order.length === 1) break;   // rate limit or no connection: another account will not help
+          if (e.kind === 'trash') { api.trash?.(a.id, e.message); log('error', `${a.email || a.id} moved to Trash accounts: ${e.message}`); }
+          if (!['terminal', 'refused', 'seats', 'trash'].includes(e.kind) || order.length === 1) break;   // rate limit or no connection: another account will not help
           trace('info', '  trying another random account');
         }
       }

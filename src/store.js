@@ -26,6 +26,8 @@ function normalizeAccount(a) {
     active: a.active !== false,
     // What the account is used for: 'rush', 'lottery' or 'both'. Left out means both (and lets sync keep this PC's choice).
     ...(USES.includes(a.use) ? { use: a.use } : {}),
+    // An account TodayTix refuses to process transactions for goes to the Trash accounts tab and is never used again until restored.
+    ...(a.trash ? { trash: true, trashWhy: String(a.trashWhy || ''), trashAt: Number(a.trashAt || 0) } : {}),
   };
 }
 

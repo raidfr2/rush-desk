@@ -25,6 +25,8 @@ function classify(r) {
   if (r.status === 429) return new HoldError('rate', 'Too many requests');
   if (r.status >= 500) return new HoldError('net', `TodayTix error ${r.status}`);
   const raw = JSON.stringify(r.json || r.text || '');
+  // TodayTix will not process anything for this account: it is moved to the Trash accounts tab.
+  if (/not able to process your transaction/i.test(raw)) return new HoldError('trash', messageOf(r));
   const known = Object.entries(HOLD_ERRORS).find(([code]) => raw.includes(code));
   return known ? new HoldError(...known[1]) : new HoldError('refused', messageOf(r));
 }

@@ -205,3 +205,18 @@ test('adding an account that is on the other tab puts it on both, with no new co
   assert.equal(store.accounts.length, 1);
   await assert.rejects(pool.loginRequest('me@x.com', {}, 'lottery'), /already added/);
 });
+
+test('TodayTix refusing to process transactions is its own kind, and a trashed account is never picked until restored', async () => {
+  const say = 'TodayTix is not able to process your transaction. Please contact the Customer Experience team at support.todaytix.com for further information.';
+  const fetch = async () => ({ status: 400, text: async () => JSON.stringify({ message: say }) });
+  const { pool, store } = setup([acc({ id: 'x' }), acc({ id: 'y' })], { fetch });
+  await assert.rejects(pool.hold('99', 2, 'x'), (e) => e.kind === 'trash' && e.message === say);
+  assert.equal(pool.trash('x', say), true);
+  assert.equal(pool.trash('x', say), false);                                            // already in the trash
+  assert.deepEqual(pool.activeAccounts().map((a) => a.id), ['y']);
+  assert.equal(pool.accounts().find((a) => a.id === 'x').trash, true);
+  await assert.rejects(pool.hold('99', 2, 'x'), (e) => e.kind === 'terminal');         // not even when asked for by name
+  await pool.restore('x');
+  assert.deepEqual(pool.activeAccounts().map((a) => a.id).sort(), ['x', 'y']);
+  assert.equal(store.accounts.find((a) => a.id === 'x').trash, undefined);
+});

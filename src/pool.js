@@ -27,7 +27,7 @@ function createPool({ store, settings, fetch, trace }) {
     return c;
   };
   /** Active, signed-in accounts; with a kind ('rush' or 'lottery'), only those used for it. */
-  const active = (kind) => store.accounts.filter((a) => a.active && a.accessToken && a.customerId && (!kind || usableFor(a, kind)));
+  const active = (kind) => store.accounts.filter((a) => a.active && !a.trash && a.accessToken && a.customerId && (!kind || usableFor(a, kind)));
   const none = (kind) => Object.assign(new HoldError('terminal', !kind ? 'Activate at least one account' : `No active account is set to ${kind === 'rush' ? 'Rush' : 'Lottery'} (${kind === 'rush' ? 'Rush' : 'Lottery'} accounts tab)`), { noAccount: true });
   const pick = (kind) => { const list = active(kind); return list.length ? list[Math.floor(Math.random() * list.length)] : null; };
   const need = (kind) => { const a = pick(kind); if (!a) throw none(kind); return a; };
@@ -35,7 +35,23 @@ function createPool({ store, settings, fetch, trace }) {
   return {
     loggedIn: () => active().length > 0,
     hasAccounts: () => store.accounts.length > 0,
-    accounts: () => store.accounts.map((a) => ({ id: a.id, email: a.email, name: a.name, active: a.active, use: a.use || 'both' })),
+    accounts: () => store.accounts.map((a) => ({ id: a.id, email: a.email, name: a.name, active: a.active, use: a.use || 'both', ...(a.trash ? { trash: true, trashWhy: a.trashWhy || '', trashAt: a.trashAt || 0 } : {}) })),
+    /** Moves an account TodayTix will not process transactions for to the Trash accounts tab: it is switched off and never picked again. */
+    trash(id, why) {
+      const a = byId(id);
+      if (!a || a.trash) return false;
+      Object.assign(a, { trash: true, active: false, trashWhy: String(why || ''), trashAt: Date.now() });
+      store.save();
+      return true;
+    },
+    /** Takes an account out of the Trash accounts tab and switches it on again. */
+    async restore(id) {
+      const a = byId(id);
+      if (!a) throw new Error('Unknown account');
+      delete a.trash; delete a.trashWhy; delete a.trashAt;
+      a.active = true;
+      store.save();
+    },
     /** The accounts the engine may hold a cart on: active, signed in and used for rush, without exposing tokens. */
     activeAccounts: () => active('rush').map((a) => ({ id: a.id, email: a.email, name: a.name })),
 
@@ -151,7 +167,7 @@ function createPool({ store, settings, fetch, trace }) {
     ordersSoFar: () => (ordersProg ? { ...{ done: ordersProg.done, total: ordersProg.total, failed: ordersProg.failed, running: ordersProg.running }, orders: [...ordersProg.orders].sort((x, y) => x.at - y.at), errors: [...ordersProg.errors] } : { done: 0, total: 0, failed: 0, running: false, orders: [], errors: [] }),
     async hold(showtimeId, count, id) {
       const a = id ? byId(id) : need('rush');
-      if (!a || !a.active || !a.customerId || !usableFor(a, 'rush')) throw none('rush');
+      if (!a || !a.active || a.trash || !a.customerId || !usableFor(a, 'rush')) throw none('rush');
       const r = await clientFor(a.id).hold(showtimeId, count);
       return { ...r, accountId: a.id, email: a.email };
     },

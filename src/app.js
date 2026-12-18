@@ -349,7 +349,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     // Empties one tab: its own accounts are deleted, the ones used for both stay on the other tab.
     'POST /api/accounts/clear': async (b) => {
       const kind = kindOf(b), other = kind === 'rush' ? 'lottery' : 'rush';
-      const mine = client.accounts().filter((a) => a.use === kind), shared = client.accounts().filter((a) => a.use !== 'rush' && a.use !== 'lottery');
+      const mine = client.accounts().filter((a) => !a.trash && a.use === kind), shared = client.accounts().filter((a) => !a.trash && a.use !== 'rush' && a.use !== 'lottery');
       if (mine.some((a) => store.state.holds?.[a.id]?.expiresAt > Date.now())) throw new Error('Finish the hold on those accounts before removing them');
       for (const a of mine) await client.remove(a.id);
       if (shared.length) await client.setUse(shared.map((a) => a.id), other);
@@ -357,6 +357,8 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       changed();
       return {};
     },
+    // Takes an account out of the Trash accounts tab and switches it on again.
+    'POST /api/accounts/restore': async (b) => { await client.restore(String(b.id)); changed(); return {}; },
     'POST /api/accounts/remove': (b) => {
       const id = String(b.id);
       if (store.state.holds?.[id] && store.state.holds[id].expiresAt > Date.now()) throw new Error('Finish the hold on that account before removing it');
@@ -400,7 +402,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     'POST /api/plan/multiplier': (b) => {
       const show = store.plan.shows[String(b.showId)];
       if (!show) throw new Error('That show is not in the plan');
-      const n = Math.min(50, Math.floor(Number(b.multiplier) || 0));
+      const n = Math.min(1000, Math.floor(Number(b.multiplier) || 0));
       if (n >= 1) show.multiplier = n; else delete show.multiplier;
       changed();
       return {};
