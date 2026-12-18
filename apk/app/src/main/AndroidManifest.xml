@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- lets the checkout WebView find Google Pay (Payment Request API in WebView) -->
+    <queries>
+        <package android:name="com.todaytix.TodayTix" />
+        <intent><action android:name="org.chromium.intent.action.PAY" /></intent>
+        <intent><action android:name="org.chromium.intent.action.IS_READY_TO_PAY" /></intent>
+        <intent><action android:name="org.chromium.intent.action.UPDATE_PAYMENT_DETAILS" /></intent>
+    </queries>
+
+    <application
+        android:label="Rush Checkout"
+        android:usesCleartextTraffic="true"
+        android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <activity android:name=".AppActivity" android:exported="true" android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- old mode: paired with the PC dashboard. Opened from Account > "PC link (old mode)" or a rushcheckout://pair link -->
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="rushcheckout" android:host="pair" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".CheckoutActivity" android:exported="false"
+            android:launchMode="singleTask" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".LogActivity" android:exported="false" />
+        <service android:name=".AutoService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".PollService" android:exported="false" android:foregroundServiceType="dataSync" />
+    </application>
+</manifest>

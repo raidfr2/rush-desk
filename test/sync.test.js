@@ -92,3 +92,32 @@ test('what an account is used for is kept on load and when a copy without it win
   const [merged] = mergeAccounts([acct({ email: 'a@x.com', use: 'lottery' })], [acct({ email: 'a@x.com', expiresAt: 5 })]);
   assert.equal(merged.use, 'lottery');
 });
+
+test('the plan travels through one document: this PC uploads it, another PC takes it, and the phone view is there', async () => {
+  const c = cloud();
+  const a = pc(c, []), b = pc(c, []);
+  a.store.plan = { armed: true, shows: { 7: { name: 'Hamilton', cells: { any: 2, '19:00': 'any', '20:00': 0 } } } };
+  await a.sync.pull();
+  const planDoc = [...c.docs.entries()].find(([k]) => k.endsWith('-plan'));
+  assert.ok(planDoc, 'one plan document');
+  const j = JSON.parse(planDoc[1].json.stringValue);
+  assert.equal(j.armed, true);
+  assert.deepEqual(j.cells, { 7: { any: 2, '19:00': 'a' } });
+  assert.deepEqual(j.names, { 7: 'Hamilton' });
+  b.store.plan = { armed: false, shows: {} };
+  await b.sync.useKey(a.sync.key());
+  assert.equal(b.store.plan.shows[7].name, 'Hamilton');
+  assert.equal(b.store.plan.armed, false, 'armed stays per PC');
+});
+
+test('a plan change on one PC is uploaded after the debounce', async () => {
+  const c = cloud();
+  const a = pc(c, []);
+  a.store.plan = { armed: false, shows: {} };
+  await a.sync.pull();
+  a.store.plan.shows[9] = { name: 'Wicked', cells: { any: 1 } };
+  a.store.save();
+  await wait(60);
+  const planDoc = [...c.docs.entries()].find(([k]) => k.endsWith('-plan'));
+  assert.equal(JSON.parse(planDoc[1].json.stringValue).names[9], 'Wicked');
+});

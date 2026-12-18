@@ -12,3 +12,6 @@ data/
 .idea/
 Thumbs.db
 .DS_Store
+apk/local.properties
+apk/.gradle/
+*.apk

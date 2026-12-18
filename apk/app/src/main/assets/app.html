@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Rush Checkout</title>
+<style>
+:root{
+  --bg:#0e0e14; --panel:#171722; --panel2:#1f1f2d; --line:#2a2a3b; --text:#f2f2f7; --muted:#9a9ab0;
+  --accent:#8b5cf6; --accent-d:#6d28d9; --ok:#34d399; --warn:#fbbf24; --bad:#f87171;
+  --r:14px; --tab:64px;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,-apple-system,Roboto,sans-serif}
+body{padding-top:env(safe-area-inset-top)}
+button,input{font:inherit;color:inherit}
+#app{min-height:100%;display:flex;flex-direction:column}
+.scroll{flex:1;overflow-y:auto;padding:16px 16px calc(var(--tab) + 24px)}
+.nobar .scroll{padding-bottom:24px}
+h1{font-size:22px;margin:0 0 4px}
+h2{font-size:17px;margin:20px 0 8px}
+.sub{color:var(--muted);font-size:14px;margin:0 0 16px}
+.acct{color:var(--muted);font-size:12px;margin:0 0 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.center{flex:1;display:flex;align-items:center;justify-content:center;padding:24px}
+.spin{width:32px;height:32px;border:3px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:sp .8s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+
+input{width:100%;min-height:48px;padding:12px 14px;background:var(--panel2);border:1px solid var(--line);border-radius:12px;outline:none}
+input:focus{border-color:var(--accent)}
+label{display:block;color:var(--muted);font-size:13px;margin:14px 0 6px}
+.btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:48px;padding:0 18px;border:0;border-radius:12px;background:var(--accent-d);color:#fff;font-weight:600}
+.btn:active{filter:brightness(.9)}
+.btn[disabled]{opacity:.5}
+.btn.ghost{background:var(--panel2);border:1px solid var(--line);color:var(--text)}
+.btn.small{width:auto;min-height:40px;padding:0 14px;font-size:15px}
+.btn.danger{background:transparent;border:1px solid var(--bad);color:var(--bad)}
+.row{display:flex;gap:10px;align-items:center}
+.row>*{flex:0 0 auto}.row>.grow{flex:1 1 auto;min-width:0}
+
+.chips{display:flex;gap:8px;overflow-x:auto;padding:2px 0 12px}
+.chip{flex:0 0 auto;min-height:38px;padding:0 16px;border-radius:19px;border:1px solid var(--line);background:var(--panel);color:var(--muted)}
+.chip.on{background:var(--accent-d);border-color:var(--accent-d);color:#fff}
+
+.card{display:flex;gap:12px;padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);margin-bottom:10px;width:100%;text-align:left}
+.card:active{background:var(--panel2)}
+.poster{width:64px;height:64px;border-radius:10px;object-fit:cover;background:var(--panel2);flex:0 0 auto}
+.card .t{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card .m{color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tags{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.tag{font-size:12px;padding:2px 8px;border-radius:8px;background:var(--panel2);color:var(--muted)}
+.tag.on{background:rgba(52,211,153,.15);color:var(--ok)}
+.tag.lot{background:rgba(251,191,36,.15);color:var(--warn)}
+.tag.lock{background:rgba(139,92,246,.18);color:#c4b5fd}
+.star{flex:0 0 auto;align-self:center;width:44px;height:44px;display:flex;align-items:center;justify-content:center;font-size:24px;color:var(--line);border-radius:12px}
+.star.on{color:var(--warn)}
+.card.fav{border-color:rgba(251,191,36,.45)}
+.tag.auto{background:rgba(52,211,153,.15);color:var(--ok)}
+.auto{display:flex;align-items:center;gap:12px;padding:14px;margin-top:14px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);width:100%;text-align:left}
+.auto.on{border-color:var(--ok);background:rgba(52,211,153,.08)}
+.sw{flex:0 0 auto;width:48px;height:28px;border-radius:14px;background:var(--line);position:relative;transition:.2s}
+.sw::after{content:'';position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:.2s}
+.auto.on .sw{background:var(--ok)}.auto.on .sw::after{left:23px}
+
+.top{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.back{width:44px;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--panel);font-size:20px}
+.hero{display:flex;gap:14px;align-items:center;margin-bottom:8px}
+.hero .poster{width:84px;height:84px}
+.qty{display:flex;gap:8px;margin:4px 0 8px}
+.st{display:flex;align-items:center;gap:12px;padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);margin-bottom:8px}
+.st .d{font-weight:600}.st .k{color:var(--muted);font-size:13px}
+.note{padding:12px 14px;border-radius:12px;background:rgba(251,191,36,.12);color:var(--warn);font-size:14px;margin:8px 0}
+.empty{color:var(--muted);text-align:center;padding:40px 12px}
+.cd{font-variant-numeric:tabular-nums;font-weight:700;color:var(--ok)}
+.cd.low{color:var(--bad)}
+
+.tabs{position:fixed;left:0;right:0;bottom:0;height:calc(var(--tab) + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);display:flex;background:var(--panel);border-top:1px solid var(--line)}
+.tabs button{flex:1;border:0;background:none;color:var(--muted);font-size:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.tabs button .i{font-size:20px;line-height:1}
+.tabs button.on{color:#c4b5fd}
+.badge{display:inline-block;min-width:18px;padding:0 5px;margin-left:4px;border-radius:9px;background:var(--accent);color:#fff;font-size:11px;line-height:18px}
+
+#toast{position:fixed;left:16px;right:16px;bottom:calc(var(--tab) + 20px + env(safe-area-inset-bottom));padding:12px 14px;border-radius:12px;background:#2b2b3d;border:1px solid var(--line);box-shadow:0 6px 24px rgba(0,0,0,.5);opacity:0;transform:translateY(8px);pointer-events:none;transition:.2s;z-index:9}
+#toast.on{opacity:1;transform:none}
+#toast.bad{border-color:var(--bad)}
+.nobar #toast{bottom:24px}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="toast"></div>
+<script>
+'use strict';
+// ---- bridge to the Kotlin side ------------------------------------------------------------------
+const pend = {}; let seq = 0;
+function native(name, args) {
+  return new Promise((res, rej) => {
+    if (!window.Android) return rej(new Error('Open this inside the Rush Checkout app'));
+    const id = String(++seq); pend[id] = { res, rej };
+    window.Android.call(id, name, JSON.stringify(args || {}));
+  });
+}
+window.__native = (id, json) => {
+  const p = pend[id]; delete pend[id]; if (!p) return;
+  const r = JSON.parse(json);
+  r.ok ? p.res(r.data) : p.rej(Object.assign(new Error(r.error || 'failed'), { status: r.status }));
+};
+
+// ---- helpers ------------------------------------------------------------------------------------
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let toastT;
+function toast(msg, bad) {
+  const t = $('#toast'); t.textContent = msg; t.className = 'on' + (bad ? ' bad' : '');
+  clearTimeout(toastT); toastT = setTimeout(() => { t.className = ''; }, bad ? 5000 : 2600);
+}
+const CITIES = [[1, 'New York']];
+const fmtDate = (d) => { try { return new Date(d + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }); } catch { return d; } };
+const fmtTime = (t) => { try { const [h, m] = String(t).split(':').map(Number); return new Date(2000, 0, 1, h, m).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }); } catch { return t; } };
+const left = (exp) => Math.max(0, Math.round((exp - Date.now()) / 1000));
+const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+
+// ---- state --------------------------------------------------------------------------------------
+// ---- stars (kept on this phone; starred shows go to the top of the list) ------------------------
+const stars = new Set((() => { try { return JSON.parse(localStorage.getItem('stars') || '[]').map(String); } catch { return []; } })());
+const isoDay = (plus) => { const d = new Date(Date.now() + plus * 864e5); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const qtyLabel = (n) => n ? n + ' ticket' + (n > 1 ? 's' : '') : 'any number of tickets (most first)';
+const isStar = (id) => stars.has(String(id));
+function toggleStar(id) {
+  id = String(id);
+  if (stars.has(id)) { stars.delete(id); toast('Unstarred'); } else { stars.add(id); toast('Starred - moved to the top'); }
+  localStorage.setItem('stars', JSON.stringify([...stars]));
+}
+
+const S = { status: null, view: 'main', tab: 'shows', loc: 1, shows: null, q: '', show: null, times: null, qty: 2,
+  holds: [], autos: {}, pend: {}, login: { step: 1, email: '' }, retry: null, busy: false, err: '' };
+
+async function boot() {
+  try { S.status = await native('status'); } catch (e) { S.status = { loggedIn: false, error: e.message }; }
+  render();
+  if (S.status.loggedIn) { loadShows(); loadHolds(); loadAutos().then(() => renderList()); }
+}
+
+// ---- rendering ----------------------------------------------------------------------------------
+function render() {
+  const a = $('#app');
+  document.body.classList.toggle('nobar', !S.status?.loggedIn || S.view === 'show');
+  if (!S.status) { a.innerHTML = '<div class="center"><div class="spin"></div></div>'; return; }
+  if (!S.status.loggedIn) { a.innerHTML = loginView(); return; }
+  if (S.view === 'show') { a.innerHTML = showView(); return; }
+  const live = S.holds.filter((h) => h.expiresAt > Date.now()).length;
+  const body = S.tab === 'shows' ? showsView() : S.tab === 'holds' ? holdsView() : accountView();
+  const who = S.tab === 'account' ? '' : '<div class="acct">👤 ' + esc(S.status.email || '') + '</div>';   // which account this phone is holding with
+  a.innerHTML = '<div class="scroll">' + who + body + '</div>' +
+    '<nav class="tabs">' + [['shows', '🎭', 'Shows'], ['holds', '🎟️', 'Holds'], ['account', '👤', 'Account']].map(([k, i, l]) =>
+      '<button data-act="tab" data-k="' + k + '" class="' + (S.tab === k ? 'on' : '') + '"><span class="i">' + i + '</span>' + l +
+      (k === 'holds' && live ? '<span class="badge">' + live + '</span>' : '') + '</button>').join('') + '</nav>';
+  if (S.tab === 'shows') renderList();
+}
+
+function loginView() {
+  const L = S.login;
+  return '<div class="scroll"><div style="height:8vh"></div><h1>Rush Checkout</h1>' +
+    '<p class="sub">' + (L.step === 1 ? 'Log in with your TodayTix e-mail. We send you a one-time code.' : 'Enter the code sent to <b>' + esc(L.email) + '</b>.') + '</p>' +
+    (S.status.error ? '<div class="note">' + esc(S.status.error) + '</div>' : '') +
+    (L.step === 1
+      ? '<label for="email">E-mail</label><input id="email" type="email" inputmode="email" autocomplete="email" autocapitalize="none" value="' + esc(L.email) + '">' +
+        '<div style="height:16px"></div><button class="btn" data-act="sendCode"' + (S.busy ? ' disabled' : '') + '>' + (S.busy ? 'Sending…' : 'Send code') + '</button>'
+      : '<label for="code">One-time code</label><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10">' +
+        '<div style="height:16px"></div><button class="btn" data-act="verify"' + (S.busy ? ' disabled' : '') + '>' + (S.busy ? 'Logging in…' : 'Log in') + '</button>' +
+        '<div style="height:10px"></div><button class="btn ghost" data-act="backLogin">Use a different e-mail</button>') +
+    '</div>';
+}
+
+function showsView() {
+  return '<h1>Rush &amp; lottery</h1><p class="sub">Shows with a rush or lottery window right now.</p>' +
+    (CITIES.length > 1 ? '<div class="chips">' + CITIES.map(([id, n]) => '<button class="chip' + (S.loc === id ? ' on' : '') + '" data-act="city" data-id="' + id + '">' + n + '</button>').join('') + '</div>' : '') +
+    '<input id="q" type="search" placeholder="Search shows" value="' + esc(S.q) + '" style="margin-bottom:12px">' +
+    '<div id="list"></div>';
+}
+function renderList() {
+  const el = $('#list'); if (!el) return;
+  if (S.err) { el.innerHTML = '<div class="note">' + esc(S.err) + '</div><button class="btn ghost" data-act="reload">Try again</button>'; return; }
+  if (!S.shows) { el.innerHTML = '<div class="center" style="padding:40px"><div class="spin"></div></div>'; return; }
+  const q = S.q.trim().toLowerCase();
+  const rows = S.shows.filter((s) => !q || (s.name + ' ' + s.venue).toLowerCase().includes(q))
+    .map((s, i) => [s, i]).sort((a, b) => (isStar(b[0].id) - isStar(a[0].id)) || a[1] - b[1]).map((x) => x[0]);
+  if (!rows.length) { el.innerHTML = '<div class="empty">No shows with rush or lottery right now.</div>'; return; }
+  el.innerHTML = rows.map((s) => '<button class="card' + (isStar(s.id) ? ' fav' : '') + '" data-act="open" data-id="' + esc(s.id) + '">' +
+    (s.image ? '<img class="poster" loading="lazy" src="' + esc(s.image) + '" alt="">' : '<div class="poster"></div>') +
+    '<div class="grow" style="min-width:0"><div class="t">' + esc(s.name) + '</div><div class="m">' + esc(s.venue) + '</div><div class="tags">' +
+    (s.rushActive ? '<span class="tag' + (s.rushAvailable ? ' on' : '') + '">Rush' + (s.rushPrice != null ? ' $' + esc(s.rushPrice) : '') + (s.rushAvailable ? ' · open' : '') + '</span>' : '') +
+    (s.lotteryActive ? '<span class="tag' + (s.lotteryAvailable ? ' lot' : '') + '">Lottery' + (s.lotteryPrice != null ? ' $' + esc(s.lotteryPrice) : '') + '</span>' : '') +
+    (s.unlocked ? '<span class="tag lock">Unlocked</span>' : '') + (S.autos[s.id] ? '<span class="tag auto">⚡ Auto hold</span>' : '') + '</div></div>' +
+    '<span class="star' + (isStar(s.id) ? ' on' : '') + '" data-act="star" data-id="' + esc(s.id) + '" role="button" aria-label="Star">★</span></button>').join('');
+}
+
+function showView() {
+  const s = S.show;
+  const r = S.retry;
+  return '<div class="scroll"><div class="top"><button class="back" data-act="back" aria-label="Back">←</button><div class="grow" style="min-width:0"></div></div>' +
+    '<div class="hero">' + (s.image ? '<img class="poster" src="' + esc(s.image) + '" alt="">' : '<div class="poster"></div>') +
+    '<div class="grow" style="min-width:0"><h1>' + esc(s.name) + '</h1><div class="sub" style="margin:0">' + esc(s.venue) + '</div></div>' +
+    '<span class="star' + (isStar(s.id) ? ' on' : '') + '" data-act="star" data-id="' + esc(s.id) + '" role="button" aria-label="Star">★</span></div>' +
+    (s.rushActive && !s.unlocked ? '<button class="btn ghost" data-act="unlock" style="margin-top:12px"' + (S.busy ? ' disabled' : '') + '>🔓 Unlock rush for this show</button>' : '') +
+    (s.unlocked ? '<div class="tags" style="margin:12px 0 0"><span class="tag lock">Rush unlocked on your account</span></div>' : '') +
+    autoBox(s) +
+    '<h2>Tickets</h2><div class="qty">' + [1, 2, 0].map((n) => '<button class="chip' + (S.qty === n ? ' on' : '') + '" data-act="qty" data-n="' + n + '">' + (n || 'Any') + '</button>').join('') + '</div>' +
+    (S.qty === 0 ? '<div class="note" style="margin-top:8px">Any: tries the most seats the window allows, then one fewer, down to 1 - whatever it can get.</div>' : '') +
+    '<h2>Showtimes</h2>' + pickBar() +
+    (r ? '<div class="note">' + esc(r.msg || 'Trying…') + '</div><button class="btn danger" data-act="stop">Stop trying</button><div style="height:10px"></div>' : '') +
+    (!S.times ? '<div class="center" style="padding:30px"><div class="spin"></div></div>'
+      : !S.times.length ? '<div class="empty">No rush or lottery showtimes open for this show.</div>'
+      : S.times.map((t) => '<div class="st"><div class="grow"><div class="d">' + esc(fmtDate(t.localDate)) + ' · ' + esc(fmtTime(t.localTime)) + '</div>' +
+          '<div class="k">' + (t.rush ? 'Rush' + (typeof t.rush === 'number' ? ' · ' + t.rush + ' left' : '') : '') + (t.rush && t.lottery ? ' · ' : '') + (t.lottery ? 'Lottery' : '') + '</div></div>' +
+          (t.rush ? '<button class="chip' + (isPick(s.id, t.id) ? ' on' : '') + '" data-act="pick" data-id="' + esc(t.id) + '" data-date="' + esc(t.localDate) + '" data-label="' + esc(fmtDate(t.localDate) + ' · ' + fmtTime(t.localTime)) + '" style="margin-right:8px">' + (isPick(s.id, t.id) ? '✓ Plan' : '+ Plan') + '</button>' : '') +
+          (t.rush ? '<button class="btn small" data-act="hold" data-id="' + esc(t.id) + '"' + (r ? ' disabled' : '') + '>Hold</button>' : '') + '</div>').join('')) +
+    '</div>';
+}
+
+const picksOf = (showId) => Object.values(S.pend[showId] || {});
+const isPick = (showId, tid) => !!(S.pend[showId] || {})[String(tid)];
+function pickBar() {
+  const n = picksOf(S.show.id).length;
+  return '<div class="chips" style="margin:4px 0 8px">' +
+    (n ? '<button class="chip" data-act="pickDay" data-d="clear">Clear (' + n + ')</button>' : '') + '</div>' +
+    '<div class="note" style="margin-bottom:8px">' + (n ? 'Plan: auto hold only these ' + n + ' showtime' + (n > 1 ? 's' : '') + ', in the order they open. Turn Auto hold on above.'
+      : 'Tap + Plan on the showtimes you want. With none picked, Auto hold takes the first rush window that opens.') + '</div>';
+}
+function autoBox(s) {
+  const a = S.autos[s.id];
+  if (!s.rushActive && !a) return '';
+  const np = picksOf(s.id).length;
+  return '<button class="auto' + (a ? ' on' : '') + '" data-act="auto"><div class="grow" style="min-width:0"><div class="d" style="font-weight:600">⚡ Auto hold</div>' +
+    '<div class="k" style="color:var(--muted);font-size:13px">' + (a ? esc(a.msg || 'Armed - holds ' + qtyLabel(a.qty) + ' the moment rush opens')
+      : 'Hold ' + qtyLabel(S.qty) + (np ? ' for your ' + np + ' planned showtime' + (np > 1 ? 's' : '') : ' at the first rush window') + ', then open the checkout') + '</div></div><span class="sw"></span></button>';
+}
+
+function holdsView() {
+  const live = S.holds.filter((h) => h.expiresAt > Date.now()).sort((a, b) => a.expiresAt - b.expiresAt);
+  return '<h1>Holds</h1><p class="sub">A hold keeps your seats for about 5 minutes. Open the checkout and pay before it runs out.</p>' +
+    (live.length ? live.map((h) => '<div class="st"><div class="grow" style="min-width:0"><div class="d" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(h.showName || 'Hold ' + h.holdId) + '</div>' +
+      '<div class="k">' + (h.seats > 0 ? '<b>🎟️ ' + h.seats + ' ticket' + (h.seats === 1 ? '' : 's') + '</b> · ' : '') + 'Expires in <span class="cd" data-exp="' + h.expiresAt + '">' + mmss(left(h.expiresAt)) + '</span></div></div>' +
+      '<button class="btn small" data-act="checkout" data-id="' + esc(h.holdId) + '">Open checkout</button></div>').join('')
+      : '<div class="empty">No active holds.<br>Place one from the Shows tab.</div>') +
+    autoListView();
+}
+function webPlanBox() {
+  const w = S.web || {};
+  const when = w.checkedAt ? new Date(w.checkedAt).toTimeString().slice(0, 5) : '';
+  const msg = !w.on ? 'Plan link is off'
+    : w.error ? "Can't read it: " + esc(w.error)
+    : (w.armed ? 'ON - ' + w.shows + ' show(s) from the dashboard plan' : 'The dashboard plan is switched off') + (when ? ' · checked ' + when : '');
+  return '<div class="st"><div class="grow" style="min-width:0"><div class="d">📡 Plan from the web</div><div class="k">' + msg + '</div></div></div>' +
+    '<div style="display:flex;gap:8px;margin:6px 0 12px">' +
+    '<button class="btn small" data-act="webSync"' + (w.on ? '' : ' disabled') + '>⟳ Update plan</button></div>';
+}
+function autoListView() {
+  const list = Object.values(S.autos);
+  return '<h2>⚡ Plan</h2>' + webPlanBox() + (list.length
+    ? '<p class="sub">The phone watches these shows in the background and places the holds the moment rush opens - one at a time, since an account can only hold one cart. You still pay yourself.</p>' +
+      list.map((a) => {
+        const picks = a.picks || [], done = a.done || [];
+        return '<div class="st"><div class="grow" style="min-width:0"><div class="d" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(a.name) + '</div>' +
+          '<div class="k">' + esc(qtyLabel(a.qty)) + ' · ' + (a.web ? '📡 ' + esc(Object.keys(a.cells || {}).join(', ')) : picks.length ? picks.map((p) => (done.includes(p.id) ? '✓ ' : '') + esc(p.label)).join(', ') : 'first rush window') + '</div>' +
+          '<div class="k">' + esc(a.msg || 'Armed') + '</div></div><button class="btn small danger" data-act="autoOff" data-id="' + esc(a.showId) + '">Turn off</button></div>'; }).join('')
+    : '<p class="sub">Nothing armed. Open a show, plan its showtimes and switch on Auto hold.</p>');
+}
+
+function cloudList() {
+  const C = S.cloud;
+  if (!C) return '<p class="sub">Loading…</p>';
+  if (C.err) return '<div class="note">' + esc(C.err) + '</div><button class="btn ghost" data-act="closeCloud" style="margin-top:10px">Close</button>';
+  const rows = C.list.map((a) => '<div class="card" style="flex-direction:column;align-items:stretch;gap:8px"><div style="min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(a.name || a.email) + '</b><div class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(a.email) + (a.hasLogin ? '' : ' · no login saved yet') + '</div></div>' +
+    '<button class="btn" data-act="useCloud" data-email="' + esc(a.email) + '"' + (a.hasLogin && !S.busy ? '' : ' disabled') + '>Use this account</button></div>').join('');
+  return rows + '<button class="btn ghost" data-act="closeCloud" style="margin-top:10px">Close</button>';
+}
+async function loadCloud() {
+  S.cloud = null; render();
+  try { S.cloud = { list: await native('cloudAccounts', {}) }; }
+  catch (e) { S.cloud = { err: e.message }; }
+  render();
+}
+
+function accountView() {
+  const u = S.status;
+  return '<h1>Account</h1><p class="sub">' + esc(u.name || '') + (u.name ? ' · ' : '') + esc(u.email) + '</p>' +
+    '<h2>Checkout details</h2><p class="sub" style="margin-bottom:0">Filled into the checkout form for you. Card details and the Pay button are never touched.</p>' +
+    '<label for="pn">Pickup name</label><input id="pn" value="' + esc(u.pickupName) + '" autocomplete="name">' +
+    '<label for="ph">Phone</label><input id="ph" type="tel" inputmode="tel" value="' + esc(u.phone) + '" autocomplete="tel">' +
+    '<div style="height:14px"></div><button class="btn" data-act="saveProfile">Save</button>' +
+    '<h2>Accounts in the cloud</h2>' +
+    (S.cloudOpen ? cloudList() : '<p class="sub" style="margin-bottom:10px">Log in as another of your Rush Desk accounts without typing a code.</p><button class="btn" data-act="changeAccount">Change account</button>') +
+    '<h2>More</h2><div style="display:grid;gap:10px">' +
+    '<button class="btn ghost" data-act="screen" data-n="log">Request log</button>' +
+    '<button class="btn danger" data-act="logout">Log out</button></div>';
+}
+
+// ---- data ---------------------------------------------------------------------------------------
+async function loadShows() {
+  S.shows = null; S.err = ''; renderList();
+  try { S.shows = await native('listings', { locationId: S.loc }); }
+  catch (e) { S.err = e.message; }
+  renderList();
+}
+async function loadAutos() {
+  try { const l = await native('autoList'); S.autos = {}; l.forEach((a) => { S.autos[a.showId] = a; }); } catch {}
+  try { S.web = await native('webPlanStatus'); } catch {}
+}
+async function setAuto(showId, name, on, qty) {
+  const l = await native('autoSet', { showId: String(showId), name, on, qty: qty ?? S.qty, picks: picksOf(showId) });
+  S.autos = {}; l.forEach((a) => { S.autos[a.showId] = a; });
+}
+async function loadHolds() {
+  try { S.holds = await native('holds'); } catch {}
+  if (S.view === 'main' && (S.tab === 'holds')) render();
+}
+async function openShow(id) {
+  S.show = S.shows.find((s) => String(s.id) === String(id)); if (!S.show) return;
+  S.view = 'show'; S.times = null;
+  const armed = S.autos[S.show.id];
+  if (armed) { S.pend[S.show.id] = {}; (armed.picks || []).forEach((p) => { S.pend[S.show.id][p.id] = p; }); if (armed.qty != null) S.qty = armed.qty; }
+  else if (!S.pend[S.show.id]) S.pend[S.show.id] = {};
+  render();
+  try { S.times = await native('showtimes', { showId: S.show.id }); } catch (e) { S.times = []; toast(e.message, true); }
+  if (S.view === 'show') render();
+}
+
+// ---- hold (retries every 1 s while "seats are in another cart", up to 15 min) --------------------
+const CART = /other carts|already hold a cart/i;
+async function startHold(timeId) {
+  const sh = S.show, t0 = Date.now(), my = S.retry = { id: timeId, stop: false, msg: 'Placing hold…' };
+  native('keepAwake', { on: true }).catch(() => {});
+  render();
+  try {
+    for (;;) {
+      try {
+        const h = await native('hold', { showId: String(sh.id), showtimeId: String(timeId), numTickets: S.qty, showName: sh.name, maxTickets: 4 });
+        if (my.stop) return;
+        S.retry = null; toast('Hold placed - opening checkout');
+        await loadHolds();
+        S.view = 'main'; S.tab = 'holds'; render();
+        native('openCheckout', { holdId: h.holdId }).catch((e) => toast(e.message, true));
+        return;
+      } catch (e) {
+        if (my.stop) return;
+        if (CART.test(e.message) && Date.now() - t0 < 15 * 60e3) {
+          my.msg = 'Seats are in another cart - trying again every 1 s…'; if (S.view === 'show') render();
+          await sleep(1000); if (my.stop) return; continue;
+        }
+        S.retry = null; toast(e.message, true); render(); return;
+      }
+    }
+  } finally { if (S.retry === my) S.retry = null; native('keepAwake', { on: false }).catch(() => {}); }
+}
+
+// ---- clicks -------------------------------------------------------------------------------------
+document.addEventListener('click', async (ev) => {
+  const el = ev.target.closest('[data-act]'); if (!el) return;
+  const act = el.dataset.act, d = el.dataset;
+  try {
+    if (act === 'tab') { S.tab = d.k; render(); if (d.k === 'holds') loadHolds(); }
+    else if (act === 'city') { S.loc = Number(d.id); render(); loadShows(); }
+    else if (act === 'reload') loadShows();
+    else if (act === 'star') { toggleStar(d.id); if (S.view === 'show') render(); else renderList(); }
+    else if (act === 'open') openShow(d.id);
+    else if (act === 'back') { if (S.retry) S.retry.stop = true; S.retry = null; S.view = 'main'; render(); }
+    else if (act === 'qty') { S.qty = Number(d.n); if (S.autos[S.show.id]) await setAuto(S.show.id, S.show.name, true, S.qty); render(); }
+    else if (act === 'auto') {
+      const on = !S.autos[S.show.id];
+      await setAuto(S.show.id, S.show.name, on);
+      toast(on ? 'Auto hold on - keep the phone online; it will hold the moment rush opens' : 'Auto hold off'); render();
+    }
+    else if (act === 'pick') {
+      const m = S.pend[S.show.id] = S.pend[S.show.id] || {};
+      if (m[d.id]) delete m[d.id]; else m[d.id] = { id: String(d.id), label: d.label, date: d.date };
+      if (S.autos[S.show.id]) await setAuto(S.show.id, S.show.name, true);
+      render();
+    }
+    else if (act === 'pickDay') {
+      const m = S.pend[S.show.id] = S.pend[S.show.id] || {};
+      if (d.d === 'clear') Object.keys(m).forEach((k) => delete m[k]);
+      else { const day = isoDay(d.d === 'tomorrow' ? 1 : 0); let k = 0;
+        (S.times || []).filter((t) => t.rush && t.localDate === day).forEach((t) => { m[String(t.id)] = { id: String(t.id), label: fmtDate(t.localDate) + ' · ' + fmtTime(t.localTime), date: t.localDate }; k++; });
+        if (!k) toast('No rush showtimes listed for ' + d.d + ' yet', true); }
+      if (S.autos[S.show.id]) await setAuto(S.show.id, S.show.name, true);
+      render();
+    }
+    else if (act === 'changeAccount') { S.cloudOpen = true; await loadCloud(); }
+    else if (act === 'closeCloud') { S.cloudOpen = false; S.cloud = null; render(); }
+    else if (act === 'useCloud') {
+      S.busy = true; render();
+      try { S.status = { ...S.status, ...(await native('cloudUse', { email: ev.target.closest('[data-email]').dataset.email })) }; S.cloudOpen = false; S.cloud = null; toast('Now logged in as ' + (S.status.name || S.status.email)); }
+      catch (e) { toast(e.message, true); }
+      finally { S.busy = false; render(); }
+    }
+    else if (act === 'webSync') {
+      try {
+        S.web = await native('webPlanSync'); await loadAutos();
+        if (S.web.error) toast("Can't read the plan: " + S.web.error, true);
+        else toast(S.web.armed ? 'Plan updated - ' + S.web.shows + ' show(s)' : 'Plan updated - the dashboard plan is switched off');
+      } catch (e) { toast(e.message, true); }
+      render();
+    }
+    else if (act === 'autoOff') { const a = S.autos[d.id]; await setAuto(d.id, a ? a.name : '', false); toast('Auto hold off'); render(); }
+    else if (act === 'unlock') {
+      S.busy = true; render();
+      try { await native('unlock', { showId: String(S.show.id) }); S.show.unlocked = true; toast('Rush unlocked'); }
+      catch (e) { toast(e.message, true); }
+      S.busy = false; render();
+    }
+    else if (act === 'hold') startHold(d.id);
+    else if (act === 'stop') { if (S.retry) S.retry.stop = true; S.retry = null; native('keepAwake', { on: false }).catch(() => {}); render(); toast('Stopped'); }
+    else if (act === 'checkout') await native('openCheckout', { holdId: d.id });
+    else if (act === 'sendCode') {
+      const email = $('#email').value.trim(); if (!email) return toast('Enter your e-mail', true);
+      S.login.email = email; S.busy = true; render();
+      try { await native('loginRequest', { email }); S.login.step = 2; toast('Code sent - check your e-mail'); }
+      catch (e) { toast(e.message, true); }
+      S.busy = false; render();
+    }
+    else if (act === 'verify') {
+      const code = $('#code').value.trim(); if (!code) return toast('Enter the code', true);
+      S.busy = true; render();
+      try { S.status = await native('loginVerify', { email: S.login.email, code }); S.login = { step: 1, email: '' }; S.view = 'main'; S.tab = 'shows'; S.busy = false; render(); loadShows(); loadHolds(); return; }
+      catch (e) { toast(e.message, true); }
+      S.busy = false; render();
+    }
+    else if (act === 'backLogin') { S.login.step = 1; render(); }
+    else if (act === 'saveProfile') { S.status = await native('saveProfile', { pickupName: $('#pn').value, phone: $('#ph').value }); toast('Saved'); }
+    else if (act === 'screen') native('openScreen', { name: d.n });
+    else if (act === 'logout') { S.status = await native('logout'); S.holds = []; S.shows = null; S.autos = {}; render(); }
+  } catch (e) { toast(e.message, true); }
+});
+document.addEventListener('input', (ev) => { if (ev.target.id === 'q') { S.q = ev.target.value; renderList(); } });
+
+// Android back button: step back inside the page; return false when already at the top
+window.__back = () => {
+  if (S.view === 'show') { if (S.retry) S.retry.stop = true; S.retry = null; S.view = 'main'; render(); return true; }
+  if (S.tab !== 'shows' && S.status?.loggedIn) { S.tab = 'shows'; render(); return true; }
+  return false;
+};
+
+// countdowns on the Holds tab; drop expired holds
+setInterval(() => {
+  let expired = false;
+  document.querySelectorAll('.cd').forEach((e) => {
+    const s = left(Number(e.dataset.exp)); e.textContent = mmss(s); e.classList.toggle('low', s < 60); if (s <= 0) expired = true;
+  });
+  if (expired) render();
+}, 1000);
+
+// auto hold runs in the background service: refresh its status, and pick up holds it places
+setInterval(async () => {
+  if (!S.status?.loggedIn || document.hidden) return;
+  const before = JSON.stringify(S.autos), nHolds = S.holds.length;
+  await loadAutos();
+  if (JSON.stringify(S.autos) === before) return;
+  try { S.holds = await native('holds'); } catch {}
+  if (S.holds.length > nHolds) toast('Auto hold placed - see Holds');
+  if (S.view === 'show' || S.tab === 'holds') render(); else if (S.tab === 'shows') renderList();
+}, 3000);
+
+boot();
+</script>
+</body>
+</html>
