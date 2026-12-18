@@ -9,8 +9,8 @@ android {
         applicationId = "com.rush.checkout"
         minSdk = 26
         targetSdk = 34
-        versionCode = 28
-        versionName = "4.4"
+        versionCode = 29
+        versionName = "4.5"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

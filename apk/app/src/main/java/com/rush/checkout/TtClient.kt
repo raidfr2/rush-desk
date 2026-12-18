@@ -35,6 +35,7 @@ object Tt {
 
     fun init(c: Context) {
         if (!::prefs.isInitialized) prefs = c.applicationContext.getSharedPreferences("acct", Context.MODE_PRIVATE)
+        Proxies.init(c)
     }
 
     private fun s(k: String) = prefs.getString(k, "") ?: ""
@@ -75,7 +76,7 @@ object Tt {
     private fun parse(text: String): JSONObject? = try { if (text.isBlank()) null else JSONObject(text) } catch (_: Exception) { null }
 
     private fun send(method: String, url: String, headers: Map<String, String>, body: ByteArray?, contentType: String?): TtResult {
-        val c = URL(url).openConnection() as HttpURLConnection
+        val c = Proxies.open(url)
         try {
             c.requestMethod = method
             c.connectTimeout = 8000; c.readTimeout = 15000; c.useCaches = false

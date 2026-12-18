@@ -121,3 +121,15 @@ test('a plan change on one PC is uploaded after the debounce', async () => {
   const planDoc = [...c.docs.entries()].find(([k]) => k.endsWith('-plan'));
   assert.equal(JSON.parse(planDoc[1].json.stringValue).names[9], 'Wicked');
 });
+
+test('the proxy list is synced too, so a phone can import it', async () => {
+  const c = cloud();
+  const a = pc(c, []), b = pc(c, []);
+  a.store.proxies = ['1.2.3.4:80:u:p', 'socks5://5.6.7.8:1080'];
+  b.store.proxies = [];
+  await a.sync.pull();
+  const doc = [...c.docs.entries()].find(([k]) => k.endsWith('-proxies'));
+  assert.deepEqual(JSON.parse(doc[1].json.stringValue).list, a.store.proxies);
+  await b.sync.useKey(a.sync.key());
+  assert.deepEqual(b.store.proxies, a.store.proxies);
+});

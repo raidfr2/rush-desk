@@ -22,6 +22,45 @@ object WebPlan {
     fun url(@Suppress("UNUSED_PARAMETER") c: Context): String =
         "https://firestore.googleapis.com/v1/projects/$PROJECT/databases/(default)/documents/vaults/$SYNC_KEY-plan?key=$API_KEY"
 
+
+    /** The whole plan document as Rush Desk wrote it (its shows with Priority, carts and the number for every time). */
+    fun fetchDoc(c: Context): JSONObject {
+        val conn = URL(url(c)).openConnection() as HttpURLConnection
+        conn.connectTimeout = 10_000; conn.readTimeout = 10_000
+        try {
+            if (conn.responseCode == 404) throw java.io.IOException("no plan in the cloud yet: open Rush Desk on the PC once")
+            if (conn.responseCode != 200) throw java.io.IOException("HTTP ${conn.responseCode}")
+            val doc = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            return JSONObject(doc.getJSONObject("fields").getJSONObject("json").getString("stringValue"))
+        } finally { conn.disconnect() }
+    }
+
+    /**
+     * Saves the shows edited on the phone back to the same document: Rush Desk on the PC takes them within a minute.
+     * "armed" is left as the PC wrote it. The simple view the phone's own watcher reads (cells, names) is rebuilt from the shows.
+     */
+    fun saveShows(c: Context, shows: JSONObject): JSONObject {
+        val cur = fetchDoc(c)
+        val cells = JSONObject(); val names = JSONObject()
+        for (id in shows.keys()) {
+            val sh = shows.getJSONObject(id); val src = sh.optJSONObject("cells") ?: JSONObject(); val on = JSONObject()
+            for (k in src.keys()) { val v = src.get(k); if (wants(v)) on.put(k, if (v == "any") "a" else v) }
+            if (on.length() > 0) { cells.put(id, on); if (sh.optString("name").isNotEmpty()) names.put(id, sh.getString("name")) }
+        }
+        val at = System.currentTimeMillis()
+        val json = JSONObject().put("v", 1).put("updated", at).put("armed", cur.optBoolean("armed")).put("cells", cells).put("names", names).put("shows", shows)
+        val body = JSONObject().put("fields", JSONObject().put("json", JSONObject().put("stringValue", json.toString())).put("at", JSONObject().put("integerValue", at.toString())))
+        val conn = URL(url(c)).openConnection() as HttpURLConnection
+        conn.requestMethod = "PATCH"; conn.doOutput = true; conn.connectTimeout = 10_000; conn.readTimeout = 10_000
+        conn.setRequestProperty("Content-Type", "application/json")
+        try {
+            conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            if (conn.responseCode !in 200..299) throw java.io.IOException("the cloud answered ${conn.responseCode}")
+        } finally { conn.disconnect() }
+        reset(c)   // the next look applies the edited plan on this phone too
+        return json
+    }
+
     /** Forget what was applied, so the next check arms everything again (after a log out / a new link). */
     fun reset(c: Context) { st(c).edit().putLong("updated", -1).apply() }
 

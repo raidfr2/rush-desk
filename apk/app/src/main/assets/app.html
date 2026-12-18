@@ -253,11 +253,33 @@ function webPlanBox() {
     : (w.armed ? 'ON - ' + w.shows + ' show(s) from the dashboard plan' : 'The dashboard plan is switched off') + (when ? ' · checked ' + when : '');
   return '<div class="st"><div class="grow" style="min-width:0"><div class="d">📡 Plan from the web</div><div class="k">' + msg + '</div></div></div>' +
     '<div style="display:flex;gap:8px;margin:6px 0 12px">' +
-    '<button class="btn small" data-act="webSync"' + (w.on ? '' : ' disabled') + '>⟳ Update plan</button></div>';
+    '<button class="btn small" data-act="webSync"' + (w.on ? '' : ' disabled') + '>⟳ Update plan</button>' +
+    '<button class="btn small" data-act="planEdit">✎ Edit plan</button></div>';
+}
+const TICKET_CHOICES = [['0', 'Off'], ['1', '1'], ['2', '2'], ['any', 'Any']];
+const CART_CHOICES = [['', 'No limit'], ['1', '1'], ['2', '2']];
+const optHtml = (list, cur) => list.map(([v, l]) => '<option value="' + v + '"' + (String(cur ?? '') === v ? ' selected' : '') + '>' + l + '</option>').join('');
+/** The plan as Rush Desk keeps it, editable here: Priority, carts, and the ticket number and carts for every time. Saved back to the same cloud link. */
+function planEditView() {
+  if (!S.pe) return '<div class="center" style="padding:20px"><div class="spin"></div></div>';
+  const ids = Object.keys(S.pe);
+  if (!ids.length) return '<p class="sub">The plan is empty. Add shows to it in Rush Desk on the PC.</p><button class="btn ghost" data-act="planClose">Close</button>';
+  return ids.map((id) => {
+    const sh = S.pe[id], times = Object.keys(sh.cells || {}).filter((k) => k !== 'any').sort();
+    return '<div class="st" style="display:block"><div class="d">' + esc(sh.name || 'Show ' + id) + '</div>' +
+      '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:8px 0">' +
+      '<label style="margin:0">Priority <input type="number" min="1" max="1000" step="1" inputmode="numeric" style="width:78px" data-pf="multiplier" data-id="' + esc(id) + '" value="' + esc(sh.multiplier || '') + '" placeholder="auto"></label>' +
+      '<label style="margin:0">Carts <select data-pf="carts" data-id="' + esc(id) + '">' + optHtml(CART_CHOICES, sh.carts) + '</select></label>' +
+      '<label style="margin:0"><input type="checkbox" data-pf="stopNoSeats" data-id="' + esc(id) + '"' + (sh.stopNoSeats ? ' checked' : '') + '> Stop when no seats left</label></div>' +
+      (times.length ? '<div style="overflow-x:auto"><table style="border-collapse:collapse"><tr><th></th>' + times.map((t) => '<th style="padding:2px 6px">' + esc(t.slice(0, 5)) + '</th>').join('') + '</tr>' +
+        '<tr><td class="k">Tickets</td>' + times.map((t) => '<td style="padding:2px 4px"><select data-pf="cell" data-id="' + esc(id) + '" data-t="' + esc(t) + '">' + optHtml(TICKET_CHOICES, sh.cells[t]) + '</select></td>').join('') + '</tr>' +
+        '<tr><td class="k">Carts</td>' + times.map((t) => '<td style="padding:2px 4px"><select data-pf="cartTime" data-id="' + esc(id) + '" data-t="' + esc(t) + '">' + optHtml(CART_CHOICES, (sh.cartTimes || {})[t]) + '</select></td>').join('') + '</tr></table></div>' : '') +
+      '</div>'; }).join('') +
+    '<div style="display:flex;gap:8px;margin:10px 0 14px"><button class="btn" data-act="planSave">Save plan</button><button class="btn ghost" data-act="planClose">Close</button></div>';
 }
 function autoListView() {
   const list = Object.values(S.autos);
-  return '<h2>⚡ Plan</h2>' + webPlanBox() + (list.length
+  return '<h2>⚡ Plan</h2>' + webPlanBox() + (S.pe !== undefined ? planEditView() : '') + (list.length
     ? '<p class="sub">The phone watches these shows in the background and places the holds the moment rush opens - one at a time, since an account can only hold one cart. You still pay yourself.</p>' +
       list.map((a) => {
         const picks = a.picks || [], done = a.done || [];
@@ -289,6 +311,8 @@ function accountView() {
     '<label for="pn">Pickup name</label><input id="pn" value="' + esc(u.pickupName) + '" autocomplete="name">' +
     '<label for="ph">Phone</label><input id="ph" type="tel" inputmode="tel" value="' + esc(u.phone) + '" autocomplete="tel">' +
     '<div style="height:14px"></div><button class="btn" data-act="saveProfile">Save</button>' +
+    '<h2>Proxies</h2><p class="sub" style="margin-bottom:10px">' + (S.px && S.px.count ? S.px.count + ' proxies on this phone: every request goes through a random one.' : 'No proxies on this phone: requests go out directly.') + ' They are the list saved in Rush Desk on the PC.</p>' +
+    '<button class="btn" data-act="proxyImport">Import proxies from Rush Desk</button>' +
     '<h2>Accounts in the cloud</h2>' +
     (S.cloudOpen ? cloudList() : '<p class="sub" style="margin-bottom:10px">Log in as another of your Rush Desk accounts without typing a code.</p><button class="btn" data-act="changeAccount">Change account</button>') +
     '<h2>More</h2><div style="display:grid;gap:10px">' +
@@ -305,7 +329,7 @@ async function loadShows() {
 }
 async function loadAutos() {
   try { const l = await native('autoList'); S.autos = {}; l.forEach((a) => { S.autos[a.showId] = a; }); } catch {}
-  try { S.web = await native('webPlanStatus'); } catch {}
+  try { S.web = await native('webPlanStatus'); } catch {} try { S.px = await native('proxyStatus'); } catch {}
 }
 async function setAuto(showId, name, on, qty) {
   const l = await native('autoSet', { showId: String(showId), name, on, qty: qty ?? S.qty, picks: picksOf(showId) });
@@ -394,6 +418,21 @@ document.addEventListener('click', async (ev) => {
       catch (e) { toast(e.message, true); }
       finally { S.busy = false; render(); }
     }
+    else if (act === 'planEdit') {
+      S.pe = null; render();
+      try { S.pe = (await native('planDoc')).shows || {}; } catch (e) { S.pe = undefined; toast("Can't read the plan: " + e.message, true); }
+      render();
+    }
+    else if (act === 'planClose') { S.pe = undefined; render(); }
+    else if (act === 'planSave') {
+      try { await native('planSave', { shows: S.pe }); toast('Plan saved - Rush Desk takes it within a minute'); S.pe = undefined; await loadAutos(); }
+      catch (e) { toast("Can't save: " + e.message, true); }
+      render();
+    }
+    else if (act === 'proxyImport') {
+      try { S.px = await native('proxyImport'); toast(S.px.count + ' proxies imported'); } catch (e) { toast(e.message, true); }
+      render();
+    }
     else if (act === 'webSync') {
       try {
         S.web = await native('webPlanSync'); await loadAutos();
@@ -431,6 +470,17 @@ document.addEventListener('click', async (ev) => {
     else if (act === 'screen') native('openScreen', { name: d.n });
     else if (act === 'logout') { S.status = await native('logout'); S.holds = []; S.shows = null; S.autos = {}; render(); }
   } catch (e) { toast(e.message, true); }
+});
+document.addEventListener('change', (ev) => {
+  const el = ev.target, f = el.dataset && el.dataset.pf;
+  if (!f || !S.pe) return;
+  const sh = S.pe[el.dataset.id]; if (!sh) return;
+  const t = el.dataset.t, v = el.type === 'checkbox' ? el.checked : el.value;
+  if (f === 'multiplier') { const n = Math.min(1000, Math.floor(Number(v) || 0)); if (n >= 1) sh.multiplier = n; else delete sh.multiplier; el.value = n >= 1 ? n : ''; }
+  else if (f === 'carts') { if (v) sh.carts = Number(v); else delete sh.carts; }
+  else if (f === 'stopNoSeats') { if (v) sh.stopNoSeats = true; else delete sh.stopNoSeats; }
+  else if (f === 'cell') { (sh.cells ||= {})[t] = v === 'any' ? 'any' : Number(v); }
+  else if (f === 'cartTime') { sh.cartTimes ||= {}; if (v) sh.cartTimes[t] = Number(v); else delete sh.cartTimes[t]; if (!Object.keys(sh.cartTimes).length) delete sh.cartTimes; }
 });
 document.addEventListener('input', (ev) => { if (ev.target.id === 'q') { S.q = ev.target.value; renderList(); } });
 

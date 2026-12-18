@@ -96,7 +96,7 @@ server.listen(PORT, '127.0.0.1', () => {
   // Install Chrome if it is missing and correct a wrong saved path now, so a hold never has to wait for it.
   checkout.ensureChrome().then((c) => { if (c.installed) note('Chrome was missing: installed at ' + c.exe); }, (e) => note('chrome: ' + e.message));
   const pull = () => sync.pull().then((changed) => { if (changed) { note('accounts updated from the cloud'); engine.forget(); engine.kick(); } });
-  pull(); setInterval(pull, 5 * 60e3).unref();
+  pull(); setInterval(pull, 60e3).unref();   // a minute: plan changes made on the phone reach this PC quickly
   // Lottery wins: every active account's entries, soon after start and then again a minute after each check.
   // The next check starts a minute after the last one ends, so two never overlap.
   const lotteryCheck = () => lottery.check().catch((e) => note('lottery: ' + e.message)).finally(() => setTimeout(lotteryCheck, 60e3).unref());

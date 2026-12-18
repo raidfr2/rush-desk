@@ -25,7 +25,7 @@ function createSync({ store, fetch = globalThis.fetch, project = PROJECT, apiKey
   const file = path.join(store.dir, 'sync.json');
   const read = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; } };
   const cfg = read();
-  const save = () => fs.writeFileSync(file, JSON.stringify({ key: cfg.key, syncedAt: cfg.syncedAt || 0, hash: cfg.hash || '', planAt: cfg.planAt || 0, planHash: cfg.planHash || '' }, null, 2));
+  const save = () => fs.writeFileSync(file, JSON.stringify({ key: cfg.key, syncedAt: cfg.syncedAt || 0, hash: cfg.hash || '', planAt: cfg.planAt || 0, planHash: cfg.planHash || '', proxiesAt: cfg.proxiesAt || 0, proxiesHash: cfg.proxiesHash || '' }, null, 2));
   if (!cfg.key) { cfg.key = crypto.randomBytes(24).toString('hex'); save(); }
   const status = { at: cfg.syncedAt || 0, error: '', busy: false };
   let timer = null, queue = Promise.resolve(), ready = false;
@@ -35,13 +35,11 @@ function createSync({ store, fetch = globalThis.fetch, project = PROJECT, apiKey
   const url = () => `https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents/vaults/${cfg.key}?key=${apiKey}`;
   const fail = (e) => { status.error = e.message; };
 
-  // The plan lives in its own document next to the accounts: vaults/<key>-plan. It is the one plan link: this exe writes it,
-  // other PCs read it to share the shows, and the phone app reads the same document (armed, cells, names).
-  const planUrl = () => `https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents/vaults/${cfg.key}-plan?key=${apiKey}`;
+  // Next to the accounts there are two more documents, vaults/<key>-plan and vaults/<key>-proxies. The plan is the one plan link:
+  // this exe writes it, other PCs read it to share the shows, and the phone app reads the same document (armed, cells, names).
+  // The proxy list goes the same way, so a phone can import it.
   const planShows = () => store.plan?.shows || {};
-  const planState = () => JSON.stringify({ shows: planShows(), armed: Boolean(store.plan?.armed) });
-  const planSame = () => !store.plan || hashOf(planState()) === cfg.planHash || (!cfg.planHash && !Object.keys(planShows()).length);   // a PC with an empty plan that never synced has nothing to protect
-  /** What the phone app reads: per show, the cells that are on ('any' is its "a"), and the show names. */
+  /** What the phone app reads from the plan: per show, the cells that are on ('any' is its "a"), and the show names. */
   function phoneView() {
     const cells = {}, names = {};
     for (const [id, show] of Object.entries(planShows())) {
@@ -51,37 +49,62 @@ function createSync({ store, fetch = globalThis.fetch, project = PROJECT, apiKey
     }
     return { cells, names };
   }
-  async function remotePlan() {
-    const res = await fetch(planUrl());
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error(`cloud sync failed (${res.status})`);
-    const doc = await res.json();
-    const j = JSON.parse(doc.fields?.json?.stringValue || '{}');
-    return { at: Number(doc.fields?.at?.integerValue || 0), shows: j.shows || {} };
-  }
-  async function putPlan() {
-    const at = now();
-    const json = JSON.stringify({ v: 1, updated: at, armed: Boolean(store.plan?.armed), ...phoneView(), shows: planShows() });
-    const res = await fetch(planUrl(), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fields: { json: { stringValue: json }, at: { integerValue: String(at) } } }) });
-    if (!res.ok) throw new Error(`cloud sync failed (${res.status})`);
-    cfg.planHash = hashOf(planState()); cfg.planAt = at; save();
-  }
-  /** Takes the cloud plan when this PC has not changed its own since the last sync; otherwise uploads this PC's. True if the plan changed here. */
-  async function syncPlan() {
-    if (!store.plan) return false;
-    const r = await remotePlan();
-    if (!r) { await putPlan(); return false; }
-    if (planSame() && r.at > (cfg.planAt || 0)) {
-      const before = JSON.stringify(planShows());
-      store.plan.shows = r.shows;
-      cfg.planAt = r.at; cfg.planHash = hashOf(planState()); save();
-      const changed = JSON.stringify(planShows()) !== before;
-      if (changed) store.save();
-      return changed;
+  /**
+   * One synced document. state(): this PC's part as text. payload(at): the document's JSON. take(json): puts a newer cloud copy
+   * here. present(): false when this PC has nothing to sync (a store without it).
+   */
+  function syncedDoc(suffix, { present, state, payload, take, empty }) {
+    const url = () => `https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents/vaults/${cfg.key}-${suffix}?key=${apiKey}`;
+    const atKey = suffix + 'At', hashKey = suffix + 'Hash';
+    // A PC that never synced and has nothing here has nothing to protect.
+    const same = () => !present() || hashOf(state()) === cfg[hashKey] || (!cfg[hashKey] && empty());
+    async function get() {
+      const res = await fetch(url());
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`cloud sync failed (${res.status})`);
+      const doc = await res.json();
+      return { at: Number(doc.fields?.at?.integerValue || 0), json: JSON.parse(doc.fields?.json?.stringValue || '{}') };
     }
-    if (!planSame()) await putPlan();
-    return false;
+    async function put() {
+      const at = now();
+      const res = await fetch(url(), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fields: { json: { stringValue: JSON.stringify(payload(at)) }, at: { integerValue: String(at) } } }) });
+      if (!res.ok) throw new Error(`cloud sync failed (${res.status})`);
+      cfg[hashKey] = hashOf(state()); cfg[atKey] = at; save();
+    }
+    /** Takes the cloud copy when this PC has not changed its own since the last sync; otherwise uploads this PC's. True if it changed here. */
+    async function sync() {
+      if (!present()) return false;
+      const r = await get();
+      if (!r) { await put(); return false; }
+      if (same() && r.at > (cfg[atKey] || 0)) {
+        const before = state();
+        take(r.json);
+        cfg[atKey] = r.at; cfg[hashKey] = hashOf(state()); save();
+        const changed = state() !== before;
+        if (changed) store.save();
+        return changed;
+      }
+      if (!same()) await put();
+      return false;
+    }
+    return { same, put, sync };
   }
+  const planDoc = syncedDoc('plan', {
+    present: () => Boolean(store.plan),
+    state: () => JSON.stringify({ shows: planShows(), armed: Boolean(store.plan?.armed) }),   // armed travels to the phone only: a PC keeps its own
+    payload: (at) => ({ v: 1, updated: at, armed: Boolean(store.plan?.armed), ...phoneView(), shows: planShows() }),
+    take: (j) => { store.plan.shows = j.shows || {}; },
+    empty: () => !Object.keys(planShows()).length,
+  });
+  const proxyDoc = syncedDoc('proxies', {
+    present: () => Array.isArray(store.proxies),
+    state: () => JSON.stringify(store.proxies || []),
+    payload: (at) => ({ v: 1, updated: at, list: store.proxies || [] }),
+    take: (j) => { store.proxies = Array.isArray(j.list) ? j.list.map((p) => String(p || '').trim()).filter(Boolean) : []; },
+    empty: () => !(store.proxies || []).length,
+  });
+  const syncExtras = async () => { const a = await planDoc.sync(), b = await proxyDoc.sync(); return a || b; };
+  const extrasSame = () => planDoc.same() && proxyDoc.same();
 
   async function remote() {
     const res = await fetch(url());
@@ -101,7 +124,7 @@ function createSync({ store, fetch = globalThis.fetch, project = PROJECT, apiKey
   /** Fetches the cloud copy and uploads this PC's when that is newer or the cloud has none. Resolves to true if accounts changed here. */
   const pull = () => run(async () => {
     const r = await remote();
-    if (!r) { await put(); const pc0 = await syncPlan(); ready = true; return pc0; }
+    if (!r) { await put(); const pc0 = await syncExtras(); ready = true; return pc0; }
     const theirs = r.accounts.map(normalizeAccount).filter(Boolean);
     let changed = false;
     if (r.at > (cfg.syncedAt || 0)) {
@@ -115,15 +138,15 @@ function createSync({ store, fetch = globalThis.fetch, project = PROJECT, apiKey
       cfg.syncedAt = r.at; status.at = r.at; save();
     }
     if (JSON.stringify(theirs) !== snapshot()) await put(); else { cfg.hash = hashOf(snapshot()); save(); }
-    if (await syncPlan()) changed = true;
+    if (await syncExtras()) changed = true;
     ready = true;
     return changed;
   });
   /** Called whenever the store saves: uploads the accounts shortly after they change. */
   const touch = () => {
-    if (!ready || (same() && planSame())) return;
+    if (!ready || (same() && extrasSame())) return;
     clearTimeout(timer);
-    timer = setTimeout(() => run(async () => { if (!same()) await put(); if (!planSame()) await putPlan(); }), debounceMs);
+    timer = setTimeout(() => run(async () => { if (!same()) await put(); if (!planDoc.same()) await planDoc.put(); if (!proxyDoc.same()) await proxyDoc.put(); }), debounceMs);
     timer.unref?.();
   };
   return {
@@ -134,7 +157,7 @@ function createSync({ store, fetch = globalThis.fetch, project = PROJECT, apiKey
     async useKey(key) {
       const k = String(key || '').trim();
       if (!/^[0-9a-f]{48}$/.test(k)) throw new Error('That is not a sync key');
-      cfg.key = k; cfg.syncedAt = 0; cfg.hash = ''; cfg.planAt = 0; cfg.planHash = ''; ready = false; save();
+      cfg.key = k; cfg.syncedAt = 0; cfg.hash = ''; cfg.planAt = 0; cfg.planHash = ''; cfg.proxiesAt = 0; cfg.proxiesHash = ''; ready = false; save();
       await pull();
       if (status.error) throw new Error(status.error);
     },
