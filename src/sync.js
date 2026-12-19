@@ -86,7 +86,14 @@ function createSync({ store, fetch = globalThis.fetch, project = PROJECT, apiKey
       if (!same()) await put();
       return false;
     }
-    return { same, put, sync };
+    /** Takes the cloud copy now, whatever this PC has. Returns false when the cloud has none. */
+    async function force() {
+      const r = await get();
+      if (!r) return false;
+      take(r.json); cfg[atKey] = r.at; cfg[hashKey] = hashOf(state()); save(); store.save();
+      return true;
+    }
+    return { same, put, sync, force };
   }
   const planDoc = syncedDoc('plan', {
     present: () => Boolean(store.plan),
@@ -178,6 +185,9 @@ function createSync({ store, fetch = globalThis.fetch, project = PROJECT, apiKey
   };
   return {
     pull, touch,
+    /** Proxies page buttons: Export sends this PC's list to the cloud, Import replaces it with the cloud's. */
+    async proxiesExport() { await proxyDoc.put(); },
+    async proxiesImport() { return proxyDoc.force(); },
     key: () => cfg.key,
     status: () => ({ ...status, key: cfg.key }),
     /** Switch to the key from another PC and take its accounts. */

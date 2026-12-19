@@ -448,6 +448,8 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     },
     'GET /api/requests': () => requests.snapshot(),
     'POST /api/proxies/usage/reset': () => { proxyUsage.reset(); return proxyUsage.snapshot(); },
+    'POST /api/proxies/export': async () => { if (!sync) throw new Error('Cloud sync is off'); await sync.proxiesExport(); return { count: (store.proxies || []).length }; },
+    'POST /api/proxies/import': async () => { if (!sync) throw new Error('Cloud sync is off'); if (!(await sync.proxiesImport())) throw new Error('No proxies in the cloud yet: Export from the other PC first'); changed(); return { count: (store.proxies || []).length }; },
     'POST /api/proxies': (b) => { store.proxies = cleanList(Array.isArray(b.list) ? b.list : String(b.list || '').split(/\r?\n/)); changed(); return { proxies: store.proxies }; },
     'POST /api/settings': (b) => { store.settings = clean({ ...store.settings, ...b }); changed(); return store.settings; },
     'POST /api/hold/now': async (b) => {

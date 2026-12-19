@@ -754,7 +754,7 @@ function proxiesView() {
   const list = S.proxies || [];
   $('#main').innerHTML = `<div class="page-head"><div><h2>Proxies</h2><p class="mut">One proxy per line. Every request is sent through a random one; when a hold lands, its checkout opens in Chrome through that same proxy. Supported: <b>http://</b>, <b>https://</b> and <b>socks5://</b>, optionally with <b>user:pass@</b>. Lines that don't parse are ignored. Empty list = no proxy.</p></div></div>
     <form id="proxyform" class="card"><textarea name="proxies" rows="10" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace;font-size:12.5px">${esc(list.join('\n'))}</textarea>
-    <div class="row" style="margin-top:10px"><span class="mut">${list.length} proxy${list.length === 1 ? '' : 'ies'} saved</span><span><button type="button" data-a="proxytest">Test proxies</button> <button class="pri">Save proxies</button></span></div></form>
+    <div class="row" style="margin-top:10px"><span class="mut">${list.length} proxy${list.length === 1 ? '' : 'ies'} saved</span><span><button type="button" data-a="proxyimport" title="Replace this list with the one in the cloud">Import</button> <button type="button" data-a="proxyexport" title="Send this list to the cloud for your other PCs and the phone">Export</button> <button type="button" data-a="proxytest">Test proxies</button> <button class="pri">Save proxies</button></span></div></form>
     <div class="card" id="pxusage" style="margin-top:14px"></div>
     <div id="proxyresult"></div>
     <div class="card" style="margin-top:14px"><b>Open Chrome through a proxy</b> <p class="mut" style="margin:6px 0">A new Chrome opens TodayTix through the proxy you pick. Nothing is signed in.</p>
@@ -852,6 +852,8 @@ document.addEventListener('click', (e) => {
     toast(`Copied ${r.rows} order(s). Open a Google Sheet, click cell A1 and press Ctrl+V.` + (r.linkError ? ' Some ticket links could not be made, so those cells are blank: ' + r.linkError : ''));
   });
   if (a === 'csv') return jobRun('Making CSV', 'Reading your upcoming orders', () => api('orders/csv', {}), (r) => r.rows + ' order(s) saved to ' + r.file + (r.linkError ? '. Some ticket links could not be made, so those cells are blank: ' + r.linkError : ''));
+  if (a === 'proxyexport') return act(async () => { await api('proxies', { list: $('#proxyform').elements.proxies.value.split(/\r?\n/) }); const r = await api('proxies/export', {}); S = await api('state'); proxiesView(); toast('Exported ' + r.count + ' proxies to the cloud'); });
+  if (a === 'proxyimport') return act(async () => { const r = await api('proxies/import', {}); S = await api('state'); proxiesView(); toast('Imported ' + r.count + ' proxies from the cloud'); });
   if (a === 'proxytest') return act(async () => { const f = $('#proxyform'); await api('proxies', { list: f.elements.proxies.value.split(/\r?\n/) }); proxyRes = null; proxyResFor = ''; await api('proxies/test', {}); S = await api('state'); proxiesView(); });
   if (a === 'jobmin') { const j = jobs.get(Number(id)); if (j) { j.min = !j.min; jobsDraw(); } return; }
   if (a === 'jobclose') { jobs.delete(Number(id)); jobsDraw(); return; }
