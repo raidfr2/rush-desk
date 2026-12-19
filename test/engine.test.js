@@ -34,16 +34,6 @@ test('places exactly the chosen number and opens checkout', async () => {
   assert.deepEqual(calls.hold, [2]); assert.deepEqual(calls.opened, ['h-a1']);
   assert.equal(store.state.holds.a1.seats, 2); assert.equal(store.state.done.a1.w1, true);
 });
-test('a per-time cart cap counts all accounts together', async () => {
-  const accounts = [{ id: 'a1', email: '1@b.c' }, { id: 'a2', email: '2@b.c' }, { id: 'a3', email: '3@b.c' }];
-  const { engine, store, calls } = setup({ want: 1, accounts });
-  store.plan.shows.s1.cartTimes = { '19:00': 2 };
-  await engine.tick();
-  assert.equal(calls.hold.length, 2);
-  assert.equal(Object.keys(store.state.holds).length, 2);
-  await engine.tick();
-  assert.equal(calls.hold.length, 2);
-});
 test('a failed 2-seat hold never falls back to 1 seat', async () => {
   const { engine, calls } = setup({ answers: ['seats'] });
   await engine.tick();
@@ -119,27 +109,6 @@ test('editing the plan does not cut short a "too many requests" rest', async () 
   assert.equal(calls.hold.length, 1);
 });
 
-test('carts: a show stops after its carts are held for the day', async () => {
-  const { engine, store, calls } = setup();
-  store.plan.shows.s1.carts = 1;
-  await engine.tick();
-  assert.equal(calls.hold.length, 1);
-  store.state.done = {}; store.state.holds = {};
-  await engine.tick();
-  assert.equal(calls.hold.length, 1);
-  assert.equal(store.state.carts.a1['s1|2026-12-02'], 1);
-});
-test('carts: a show takes more holds, up to its number', async () => {
-  const { engine, store, calls } = setup();
-  store.plan.shows.s1.carts = 2;
-  await engine.tick(); store.state.done = {}; store.state.holds = {};
-  await engine.tick();
-  assert.equal(calls.hold.length, 2);
-  store.state.done = {}; store.state.holds = {};
-  await engine.tick();
-  assert.equal(calls.hold.length, 2);
-});
-
 test('holds one cart on each active account at the same time', async () => {
   const { engine, store, calls } = setup({ accounts: [{ id: 'a1', email: 'one@x.io' }, { id: 'a2', email: 'two@x.io' }] });
   await engine.tick();
@@ -170,18 +139,6 @@ test('with nobody chosen as the active device, the bot runs as before', async ()
   await engine.tick();
   assert.deepEqual(calls.hold, [2]);
 });
-test('"Requests per needed cart" asks on more accounts at once than the carts needed', async () => {
-  const accounts = [1, 2, 3, 4].map((n) => ({ id: 'a' + n, email: n + '@b.c' }));
-  const one = setup({ want: 1, accounts, settings: { cartMultiplier: 1 } });
-  one.store.plan.shows.s1.cartTimes = { '19:00': 1 };
-  await one.engine.tick();
-  assert.equal(one.calls.hold.length, 1);
-  const two = setup({ want: 1, accounts, settings: { cartMultiplier: 2 } });
-  two.store.plan.shows.s1.cartTimes = { '19:00': 1 };
-  await two.engine.tick();
-  assert.equal(two.calls.hold.length, 2);
-  assert.deepEqual([...new Set(two.calls.account)].length, 2);
-});
 test('every show is asked at the same moment, none waits for another', async () => {
   const accounts = [{ id: 'a1', email: '1@b.c' }, { id: 'a2', email: '2@b.c' }];
   const { engine, store, calls } = setup({ want: 1, accounts });
@@ -205,10 +162,9 @@ test('a show with its own multiplier uses it instead of the one in Settings', as
   const accounts = [1, 2, 3, 4, 5].map((n) => ({ id: 'a' + n, email: n + '@b.c' }));
   const t = setup({ want: 1, accounts, settings: { cartMultiplier: 2 } });
   t.store.plan.shows.s1.multiplier = 4;
-  t.store.plan.shows.s1.cartTimes = { '19:00': 1 };   // without a limit every free account is asked sooner or later anyway
   await t.engine.tick();
-  assert.equal(t.calls.hold.length, 4);
-  assert.equal(new Set(t.calls.account).size, 4);
+  assert.equal(t.calls.hold.length, 5);   // no cart limit: every free account is asked, four at the same moment
+  assert.equal(new Set(t.calls.account).size, 5);
 });
 test('with too few accounts for everything, the show with the higher multiplier gets them first', async () => {
   const accounts = [{ id: 'a1', email: '1@b.c' }];
@@ -267,4 +223,12 @@ test('an account TodayTix cannot process is moved to the trash and the next acco
   assert.equal(calls.trashed.length, 1);
   assert.equal(Object.keys(store.state.holds).length, 1);                  // the other account still holds a cart
   assert.notEqual(Object.keys(store.state.holds)[0], calls.trashed[0][0]);
+});
+
+test('Carts limits saved in the plan are not enforced: every free account is asked', async () => {
+  const accounts = [1, 2, 3].map((n) => ({ id: 'a' + n, email: n + '@b.c' }));
+  const t = setup({ want: 1, accounts });
+  t.store.plan.shows.s1.carts = 1; t.store.plan.shows.s1.cartTimes = { '19:00': 1 };
+  await t.engine.tick();
+  assert.equal(t.calls.hold.length, 3);
 });

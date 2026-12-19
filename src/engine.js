@@ -1,5 +1,5 @@
 'use strict';
-const { wantFor, seatSizes, cleanCarts } = require('./plan');
+const { wantFor, seatSizes } = require('./plan');
 const { span, clock } = require('./span');
 
 /** kind: busy (other carts) | terminal (sold out, closed, bought) | seats (that count refused) | refused | rate | net | trash (this account cannot transact) */
@@ -152,7 +152,7 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
         const want = wantFor(show.cells, win.time), id = win.showtimeId;
         const label = `${show.name} ${win.time}`, full = `${show.name} ${win.date} ${win.time}`;
         if (!want) return;
-        const carts = cleanCarts(show.carts), cartKey = `${showId}|${win.date}`;
+        const cartKey = `${showId}|${win.date}`;   // Carts limits are not enforced: Priority alone decides how many accounts ask
         if (win.closesAt && win.closesAt * 1000 <= now()) { once('closed ' + id, `${full}: skipped, the window has closed`); return; }
         const start = (win.opensAt - s.leadSeconds) * 1000;
         if (start > now()) {
@@ -185,10 +185,6 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
         const eligible = (a) => {
           const done = store.state.done?.[a.id] || {};
           const fails = store.state.fails?.[a.id] || {};
-          const heldFor = (store.state.carts?.[a.id] || {})[cartKey] || 0;
-          if (carts && heldFor >= carts) { once('carts ' + a.id + ' ' + cartKey, `${show.name} ${win.date} (${a.email || a.id}): ${heldFor} of ${carts} carts held, no more for this show today`); return false; }
-          const timeCap = cleanCarts(show.cartTimes?.[win.time]), timeKey = `${cartKey}|${win.time}`, atTime = cartsAt(timeKey);
-          if (timeCap && atTime >= timeCap) { once('timecap ' + timeKey, `${full}: ${atTime} of ${timeCap} carts held at ${win.time} (all accounts), no more for this time`); return false; }
           if (done[id]) { once('done ' + a.id + ' ' + id, `${full} (${a.email || a.id}): skipped, already held once ("Reset progress" on Plan tries it again)`); return false; }
           if ((fails[id] || 0) >= s.maxFails) { once('given ' + a.id + ' ' + id, `${full} (${a.email || a.id}): skipped, given up (limit of ${s.maxFails} failures)`); return false; }
           return true;
@@ -236,8 +232,7 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
         for (;;) {
           const ready = free.filter((a) => !tried.has(a.id) && eligible(a));
           if (!ready.length) break;
-          const timeCap = cleanCarts(show.cartTimes?.[win.time]);
-          const needed = timeCap ? Math.max(1, timeCap - cartsAt(`${cartKey}|${win.time}`)) : 1;
+          const needed = 1;
           const batch = ready.slice(0, Math.min(ready.length, needed * multiplierOf(show)));
           if (batch.length > 1) trace('try', `  ${needed} cart${needed === 1 ? '' : 's'} needed x ${multiplierOf(show)}: asking on ${batch.length} accounts at the same time`);
           batch.forEach((a) => { tried.add(a.id); free.splice(free.indexOf(a), 1); });   // claimed now, so no other show or window picks the same account
