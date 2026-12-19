@@ -110,8 +110,6 @@ class AppActivity : Activity() {
         "loginVerify" -> { Tt.loginVerify(a.getString("email"), a.getString("code")); Auto.sync(this); Tt.status() }
         "logout" -> { Tt.logout(); Holds.clear(this); Auto.clear(this); WebPlan.reset(this); Auto.sync(this); Tt.status() }
         "cloudAccounts" -> CloudAccounts.list()
-        "planDoc" -> WebPlan.fetchDoc(this)
-        "planSave" -> { val j = WebPlan.saveShows(this, a.getJSONObject("shows")); Auto.sync(this); WebPlan.sync(this); j }
         "proxyStatus" -> Proxies.status()
         "proxyImport" -> { Proxies.import(); Proxies.status() }
         "cloudUse" -> {

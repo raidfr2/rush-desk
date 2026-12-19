@@ -69,7 +69,7 @@ object Auto {
     /** Start (or stop) the background watcher to match what is armed. */
     fun sync(c: Context) {
         val i = Intent(c, AutoService::class.java)
-        if (all(c).length() > 0 || WebPlan.url(c).isNotEmpty()) c.startForegroundService(i) else c.stopService(i)
+        if (all(c).length() > 0) c.startForegroundService(i) else c.stopService(i)
     }
 }
 
@@ -106,7 +106,6 @@ class AutoService : Service() {
             cpu = (getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rush:auto").apply { acquire() }
             thread = Thread { loop() }.apply { start() }
         }
-        if (webThread == null) webThread = Thread { webLoop() }.apply { isDaemon = true; start() }
         return START_STICKY
     }
 
@@ -160,10 +159,7 @@ class AutoService : Service() {
                 val armed = Auto.all(this)
                 if (!Tt.loggedIn) { stopSelf(); return }
                 if (armed.length() == 0) {
-                    if (WebPlan.url(this).isEmpty()) { stopSelf(); return }
-                    getSystemService(NotificationManager::class.java).notify(2, ongoing("Following the web plan - nothing armed"))
-                    try { Thread.sleep(8_000) } catch (_: InterruptedException) { return }
-                    continue
+                    stopSelf(); return
                 }
                 Tt.ensureFresh()
                 var nextS = Long.MAX_VALUE

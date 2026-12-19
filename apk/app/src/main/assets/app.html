@@ -167,10 +167,10 @@ function render() {
   if (!S.status.loggedIn) { a.innerHTML = loginView(); return; }
   if (S.view === 'show') { a.innerHTML = showView(); return; }
   const live = S.holds.filter((h) => h.expiresAt > Date.now()).length;
-  const body = S.tab === 'shows' ? showsView() : S.tab === 'holds' ? holdsView() : accountView();
+  const body = S.tab === 'shows' ? showsView() : S.tab === 'holds' ? holdsView() : S.tab === 'plan' ? planView() : accountView();
   const who = S.tab === 'account' ? '' : '<div class="acct">👤 ' + esc(S.status.email || '') + '</div>';   // which account this phone is holding with
   a.innerHTML = '<div class="scroll">' + who + body + '</div>' +
-    '<nav class="tabs">' + [['shows', '🎭', 'Shows'], ['holds', '🎟️', 'Holds'], ['account', '👤', 'Account']].map(([k, i, l]) =>
+    '<nav class="tabs">' + [['shows', '🎭', 'Shows'], ['holds', '🎟️', 'Holds'], ['plan', '📡', 'Plan'], ['account', '👤', 'Account']].map(([k, i, l]) =>
       '<button data-act="tab" data-k="' + k + '" class="' + (S.tab === k ? 'on' : '') + '"><span class="i">' + i + '</span>' + l +
       (k === 'holds' && live ? '<span class="badge">' + live + '</span>' : '') + '</button>').join('') + '</nav>';
   if (S.tab === 'shows') renderList();
@@ -262,54 +262,29 @@ function holdsView() {
       '<div style="display:flex;gap:8px;flex:0 0 auto"><button class="btn small ' + (isDone(h.holdId) ? 'ghost' : 'done') + '" data-act="holdDone" data-id="' + esc(h.holdId) + '">' + (isDone(h.holdId) ? '✓ Undo' : 'Done') + '</button>' +
       '<button class="btn small" data-act="checkout" data-id="' + esc(h.holdId) + '">Open checkout</button></div></div>').join('')
       : '<div class="empty">No active holds.<br>Place one from the Shows tab.</div>') +
-    autoListView();
+    '';
 }
 function webPlanBox() {
   const w = S.web || {};
   const when = w.checkedAt ? new Date(w.checkedAt).toTimeString().slice(0, 5) : '';
-  const msg = !w.on ? 'Plan link is off'
-    : w.error ? "Can't read it: " + esc(w.error)
-    : (w.armed ? 'ON - ' + w.shows + ' show(s) from the dashboard plan' : 'The dashboard plan is switched off') + (when ? ' · checked ' + when : '');
-  return '<div class="st"><div class="grow" style="min-width:0"><div class="d">📡 Plan from the web</div><div class="k">' + msg + '</div></div></div>' +
-    '<div style="display:flex;gap:8px;margin:6px 0 12px">' +
-    '<button class="btn small" data-act="webSync"' + (w.on ? '' : ' disabled') + '>⟳ Update plan</button>' +
-    '<button class="btn small" data-act="planEdit">✎ Edit plan</button></div>';
+  const msg = w.error ? "Can't read it: " + esc(w.error)
+    : !w.checkedAt ? 'Nothing imported yet. Tap Import plan to take the plan from Rush Desk.'
+    : (w.armed ? 'Imported ' + w.shows + ' show(s)' : 'Imported - the plan was switched off in Rush Desk') + ' at ' + when;
+  return '<div class="st"><div class="grow" style="min-width:0"><div class="d">📡 Plan from Rush Desk</div><div class="k">' + msg + '</div>' +
+    '<div class="k">Read only. It changes only when you tap Import plan.</div></div></div>' +
+    '<div style="display:flex;gap:8px;margin:6px 0 12px"><button class="btn" data-act="webSync">⬇ Import plan</button></div>';
 }
-const TICKET_CHOICES = [['0', 'Off'], ['1', '1'], ['2', '2'], ['any', 'Any']];
-const CART_CHOICES = [['', 'No limit'], ['1', '1'], ['2', '2']];
-/** A row of big tap buttons (one is on) instead of a small drop-down. */
-const seg = (f, id, t, list, cur) => '<div class="seg">' + list.map(([v, l]) => '<button type="button" class="chip' + (String(cur ?? '') === v ? ' on' : '') + '" data-act="pf" data-f="' + f + '" data-id="' + esc(id) + '"' + (t ? ' data-t="' + esc(t) + '"' : '') + ' data-v="' + v + '">' + l + '</button>').join('') + '</div>';
-/** The plan as Rush Desk keeps it, editable here: Priority, carts, and the ticket number and carts for every time. Saved back to the same cloud link. */
-function planEditView() {
-  if (!S.pe) return '<div class="center" style="padding:20px"><div class="spin"></div></div>';
-  const ids = Object.keys(S.pe);
-  if (!ids.length) return '<p class="sub">The plan is empty. Add shows to it in Rush Desk on the PC.</p><button class="btn ghost" data-act="planClose">Close</button>';
-  return ids.map((id) => {
-    const sh = S.pe[id], times = Object.keys(sh.cells || {}).filter((k) => k !== 'any').sort();
-    return '<div class="pcard"><div class="pname">' + esc(sh.name || 'Show ' + id) + '</div>' +
-      '<div class="plab">Priority <span>accounts asked at the same time</span></div>' +
-      '<div class="step"><button type="button" class="chip" data-act="pfStep" data-id="' + esc(id) + '" data-d="-1">−</button>' +
-      '<input type="number" min="1" max="1000" step="1" inputmode="numeric" data-pf="multiplier" data-id="' + esc(id) + '" value="' + esc(sh.multiplier || 1000) + '" placeholder="1000">' +
-      '<button type="button" class="chip" data-act="pfStep" data-id="' + esc(id) + '" data-d="1">+</button>' +
-      '<button type="button" class="chip" data-act="pfStep" data-id="' + esc(id) + '" data-d="5">+5</button></div>' +
-      '<div class="plab">Carts <span>holds for this show</span></div>' + seg('carts', id, '', CART_CHOICES, sh.carts) +
-      '<label class="chk"><input type="checkbox" data-pf="stopNoSeats" data-id="' + esc(id) + '"' + (sh.stopNoSeats ? ' checked' : '') + '> Stop when no seats are left</label>' +
-      times.map((t) => '<div class="ptime"><div class="plab">' + esc(fmtTime(t)) + '</div>' +
-        '<div class="k">Tickets</div>' + seg('cell', id, t, TICKET_CHOICES, sh.cells[t]) +
-        '<div class="k">Carts at this time</div>' + seg('cartTime', id, t, CART_CHOICES, (sh.cartTimes || {})[t]) + '</div>').join('') +
-      '</div>'; }).join('') +
-    '<div style="display:flex;gap:10px;margin:6px 0 18px"><button class="btn" data-act="planSave">Save plan</button><button class="btn ghost" data-act="planClose">Close</button></div>';
-}
-function autoListView() {
+function planView() {
   const list = Object.values(S.autos);
-  return '<h2>⚡ Plan</h2>' + webPlanBox() + (S.pe !== undefined ? planEditView() : '') + (list.length
-    ? '<p class="sub">The phone watches these shows in the background and places the holds the moment rush opens - one at a time, since an account can only hold one cart. You still pay yourself.</p>' +
+  return '<h1>Plan</h1>' + webPlanBox() + (list.length
+    ? '<p class="sub">The phone watches these shows in the background and places the holds the moment rush opens. You still pay yourself.</p>' +
       list.map((a) => {
         const picks = a.picks || [], done = a.done || [];
+        const times = Object.keys(a.cells || {}).sort().map((t) => esc(t) + ' ×' + (a.cells[t] === 'a' || a.cells[t] === 'any' ? 'Any' : esc(a.cells[t]))).join(' · ');
         return '<div class="st"><div class="grow" style="min-width:0"><div class="d" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(a.name) + '</div>' +
-          '<div class="k">' + esc(qtyLabel(a.qty)) + ' · ' + (a.web ? '📡 ' + esc(Object.keys(a.cells || {}).join(', ')) : picks.length ? picks.map((p) => (done.includes(p.id) ? '✓ ' : '') + esc(p.label)).join(', ') : 'first rush window') + '</div>' +
+          '<div class="k">' + (a.web ? '📡 ' + (times || 'no times') + ' · Priority ' + esc(a.priority || 1000) : esc(qtyLabel(a.qty)) + ' · ' + (picks.length ? picks.map((p) => (done.includes(p.id) ? '✓ ' : '') + esc(p.label)).join(', ') : 'first rush window')) + '</div>' +
           '<div class="k">' + esc(a.msg || 'Armed') + '</div></div><button class="btn small danger" data-act="autoOff" data-id="' + esc(a.showId) + '">Turn off</button></div>'; }).join('')
-    : '<p class="sub">Nothing armed. Open a show, plan its showtimes and switch on Auto hold.</p>');
+    : '<p class="sub">Nothing armed. Import the plan, or open a show and switch on Auto hold.</p>');
 }
 
 function cloudList() {
@@ -406,7 +381,7 @@ document.addEventListener('click', async (ev) => {
   const el = ev.target.closest('[data-act]'); if (!el) return;
   const act = el.dataset.act, d = el.dataset;
   try {
-    if (act === 'tab') { S.tab = d.k; render(); if (d.k === 'holds') loadHolds(); }
+    if (act === 'tab') { S.tab = d.k; render(); if (d.k === 'holds') loadHolds(); if (d.k === 'plan') { try { S.web = await native('webPlanStatus'); } catch {} await loadAutos(); render(); } }
     else if (act === 'city') { S.loc = Number(d.id); render(); loadShows(); }
     else if (act === 'reload') loadShows();
     else if (act === 'star') { toggleStar(d.id); if (S.view === 'show') render(); else renderList(); }
@@ -442,33 +417,6 @@ document.addEventListener('click', async (ev) => {
       catch (e) { toast(e.message, true); }
       finally { S.busy = false; render(); }
     }
-    else if (act === 'planEdit') {
-      S.pe = null; render();
-      try { S.pe = (await native('planDoc')).shows || {}; } catch (e) { S.pe = undefined; toast("Can't read the plan: " + e.message, true); }
-      render();
-    }
-    else if (act === 'pf') {
-      const sh = S.pe && S.pe[d.id]; if (sh) {
-        const t = d.t, v = d.v;
-        if (d.f === 'carts') { if (v) sh.carts = Number(v); else delete sh.carts; }
-        else if (d.f === 'cell') { (sh.cells ||= {})[t] = v === 'any' ? 'any' : Number(v); }
-        else if (d.f === 'cartTime') { sh.cartTimes ||= {}; if (v) sh.cartTimes[t] = Number(v); else delete sh.cartTimes[t]; if (!Object.keys(sh.cartTimes).length) delete sh.cartTimes; }
-        ev.target.parentElement.querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c === ev.target));
-      }
-    }
-    else if (act === 'pfStep') {
-      const sh = S.pe && S.pe[d.id]; if (sh) {
-        const n = Math.max(0, Math.min(1000, (Number(sh.multiplier) || 1000) + Number(d.d)));
-        if (n > 1 || Number(d.d) > 0) sh.multiplier = Math.max(1, n); else delete sh.multiplier;
-        const inp = ev.target.parentElement.querySelector('input'); inp.value = sh.multiplier || 1000;
-      }
-    }
-    else if (act === 'planClose') { S.pe = undefined; render(); }
-    else if (act === 'planSave') {
-      try { await native('planSave', { shows: S.pe }); toast('Plan saved - Rush Desk takes it within a minute'); S.pe = undefined; await loadAutos(); }
-      catch (e) { toast("Can't save: " + e.message, true); }
-      render();
-    }
     else if (act === 'proxyImport') {
       try { S.px = await native('proxyImport'); toast(S.px.count + ' proxies imported'); } catch (e) { toast(e.message, true); }
       render();
@@ -477,7 +425,7 @@ document.addEventListener('click', async (ev) => {
       try {
         S.web = await native('webPlanSync'); await loadAutos();
         if (S.web.error) toast("Can't read the plan: " + S.web.error, true);
-        else toast(S.web.armed ? 'Plan updated - ' + S.web.shows + ' show(s)' : 'Plan updated - the dashboard plan is switched off');
+        else toast(S.web.armed ? 'Plan imported - ' + S.web.shows + ' show(s)' : 'Plan imported - it is switched off in Rush Desk');
       } catch (e) { toast(e.message, true); }
       render();
     }
@@ -510,14 +458,6 @@ document.addEventListener('click', async (ev) => {
     else if (act === 'screen') native('openScreen', { name: d.n });
     else if (act === 'logout') { S.status = await native('logout'); S.holds = []; S.shows = null; S.autos = {}; render(); }
   } catch (e) { toast(e.message, true); }
-});
-document.addEventListener('change', (ev) => {
-  const el = ev.target, f = el.dataset && el.dataset.pf;
-  if (!f || !S.pe) return;
-  const sh = S.pe[el.dataset.id]; if (!sh) return;
-  const t = el.dataset.t, v = el.type === 'checkbox' ? el.checked : el.value;
-  if (f === 'multiplier') { const n = Math.min(1000, Math.floor(Number(v) || 0)); if (n >= 1) sh.multiplier = n; else delete sh.multiplier; el.value = n >= 1 ? n : 1000; }
-  else if (f === 'stopNoSeats') { if (v) sh.stopNoSeats = true; else delete sh.stopNoSeats; }
 });
 document.addEventListener('input', (ev) => { if (ev.target.id === 'q') { S.q = ev.target.value; renderList(); } });
 
