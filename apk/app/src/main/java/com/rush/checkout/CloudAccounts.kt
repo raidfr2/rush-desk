@@ -45,16 +45,28 @@ object CloudAccounts {
         Tt.importAccount(a)
     }
 
+    /** The accounts: the main document, then the extra pieces (-a2, -a3 ...) a long list is cut into. */
     private fun fetch(key: String): JSONArray {
-        val conn = URL("https://firestore.googleapis.com/v1/projects/$PROJECT/databases/(default)/documents/vaults/$key?key=$API_KEY")
+        val all = JSONArray()
+        var n = 1
+        while (n < 30) {
+            val piece = fetchPiece(if (n == 1) key else "$key-a$n", first = n == 1) ?: break
+            for (i in 0 until piece.length()) all.put(piece.get(i))
+            n++
+        }
+        return all
+    }
+
+    private fun fetchPiece(doc: String, first: Boolean): JSONArray? {
+        val conn = URL("https://firestore.googleapis.com/v1/projects/$PROJECT/databases/(default)/documents/vaults/$doc?key=$API_KEY")
             .openConnection() as HttpURLConnection
         conn.connectTimeout = 15000
         conn.readTimeout = 20000
         try {
-            if (conn.responseCode == 404) throw TtError(404, "No accounts for this sync key")
+            if (conn.responseCode == 404) { if (first) throw TtError(404, "No accounts for this sync key") else return null }
             if (conn.responseCode !in 200..299) throw TtError(conn.responseCode, "The cloud answered ${conn.responseCode}")
-            val doc = JSONObject(conn.inputStream.bufferedReader().readText())
-            val json = doc.optJSONObject("fields")?.optJSONObject("json")?.optString("stringValue") ?: ""
+            val d = JSONObject(conn.inputStream.bufferedReader().readText())
+            val json = d.optJSONObject("fields")?.optJSONObject("json")?.optString("stringValue") ?: ""
             return if (json.isEmpty()) JSONArray() else JSONArray(json)
         } finally {
             conn.disconnect()

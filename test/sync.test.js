@@ -133,3 +133,18 @@ test('the proxy list is synced too, so a phone can import it', async () => {
   await b.sync.useKey(a.sync.key());
   assert.deepEqual(b.store.proxies, a.store.proxies);
 });
+
+test('a long account list is cut into pieces under the cloud size limit, and another PC gets all of it', async () => {
+  const c = cloud();
+  const many = Array.from({ length: 700 }, (_, i) => acct({ email: `user${i}@x.com`, accessToken: 'x'.repeat(1000) }));
+  const a = pc(c, many), b = pc(c, []);
+  await a.sync.pull();
+  for (const [, f] of c.docs) assert.ok(f.json.stringValue.length < 500000);
+  assert.ok(c.docs.size >= 2);
+  await b.sync.useKey(a.sync.key());
+  assert.equal(b.store.accounts.length, 700);
+  // shrinking the list empties the pieces no longer needed
+  a.store.accounts = many.slice(0, 5); a.store.save(); await wait(60);
+  const c2 = pc(c, []); await c2.sync.useKey(a.sync.key());
+  assert.equal(c2.store.accounts.length, 5);
+});

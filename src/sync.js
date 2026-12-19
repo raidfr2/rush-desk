@@ -25,14 +25,13 @@ function createSync({ store, fetch = globalThis.fetch, project = PROJECT, apiKey
   const file = path.join(store.dir, 'sync.json');
   const read = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; } };
   const cfg = read();
-  const save = () => fs.writeFileSync(file, JSON.stringify({ key: cfg.key, syncedAt: cfg.syncedAt || 0, hash: cfg.hash || '', planAt: cfg.planAt || 0, planHash: cfg.planHash || '', proxiesAt: cfg.proxiesAt || 0, proxiesHash: cfg.proxiesHash || '' }, null, 2));
+  const save = () => fs.writeFileSync(file, JSON.stringify({ key: cfg.key, syncedAt: cfg.syncedAt || 0, hash: cfg.hash || '', planAt: cfg.planAt || 0, planHash: cfg.planHash || '', proxiesAt: cfg.proxiesAt || 0, proxiesHash: cfg.proxiesHash || '', shards: cfg.shards || 1 }, null, 2));
   if (!cfg.key) { cfg.key = crypto.randomBytes(24).toString('hex'); save(); }
   const status = { at: cfg.syncedAt || 0, error: '', busy: false };
   let timer = null, queue = Promise.resolve(), ready = false;
   const snapshot = () => JSON.stringify(store.accounts);
   function hashOf(text) { return crypto.createHash('sha1').update(text).digest('hex'); }
   const same = () => hashOf(snapshot()) === cfg.hash;   // this PC's accounts equal what was last synced
-  const url = () => `https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents/vaults/${cfg.key}?key=${apiKey}`;
   const fail = (e) => { status.error = e.message; };
 
   // Next to the accounts there are two more documents, vaults/<key>-plan and vaults/<key>-proxies. The plan is the one plan link:
@@ -106,18 +105,46 @@ function createSync({ store, fetch = globalThis.fetch, project = PROJECT, apiKey
   const syncExtras = async () => { const a = await planDoc.sync(), b = await proxyDoc.sync(); return a || b; };
   const extrasSame = () => planDoc.same() && proxyDoc.same();
 
+  // The cloud rules refuse a document over 500,000 characters, so a long account list is cut into pieces: the first is the main
+  // document (a plain list, as the phone reads it), the rest are vaults/<key>-a2, -a3 ... Pieces that are no longer needed are emptied.
+  const LIMIT = 400000;
+  const shardUrl = (n) => `https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents/vaults/${cfg.key}${n > 1 ? '-a' + n : ''}?key=${apiKey}`;
+  const chunksOf = (accounts) => {
+    const out = [[]]; let size = 2;
+    for (const a of accounts) {
+      const len = JSON.stringify(a).length + 1;
+      if (size + len > LIMIT && out[out.length - 1].length) { out.push([]); size = 2; }
+      out[out.length - 1].push(a); size += len;
+    }
+    return out;
+  };
   async function remote() {
-    const res = await fetch(url());
+    const res = await fetch(shardUrl(1));
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`cloud sync failed (${res.status})`);
     const doc = await res.json();
-    return { at: Number(doc.fields?.at?.integerValue || 0), accounts: JSON.parse(doc.fields?.json?.stringValue || '[]') };
+    const out = { at: Number(doc.fields?.at?.integerValue || 0), accounts: JSON.parse(doc.fields?.json?.stringValue || '[]') };
+    for (let n = 2; n <= (cfg.shards || 1) + 20; n++) {   // pieces written by any PC, found by asking until one is missing
+      const r = await fetch(shardUrl(n));
+      if (r.status === 404) break;
+      if (!r.ok) throw new Error(`cloud sync failed (${r.status})`);
+      out.accounts.push(...JSON.parse((await r.json()).fields?.json?.stringValue || '[]'));
+    }
+    return out;
   }
   async function put() {
     const at = now();
-    const res = await fetch(url(), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fields: { json: { stringValue: snapshot() }, at: { integerValue: String(at) } } }) });
-    if (!res.ok) throw new Error(`cloud sync failed (${res.status})`);
-    cfg.hash = hashOf(snapshot()); cfg.syncedAt = at; status.at = at; save();
+    const text = snapshot();
+    const chunks = chunksOf(store.accounts);
+    const write = async (n, list) => {
+      const res = await fetch(shardUrl(n), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fields: { json: { stringValue: JSON.stringify(list) }, at: { integerValue: String(at) } } }) });
+      if (!res.ok) throw new Error(`cloud sync failed (${res.status})`);
+    };
+    for (let n = chunks.length; n >= 2; n--) await write(n, chunks[n - 1]);   // the main piece last: it is what says something changed
+    for (let n = chunks.length + 1; n <= (cfg.shards || 1); n++) await write(n, []);
+    await write(1, chunks[0]);
+    cfg.shards = chunks.length;
+    cfg.hash = hashOf(text); cfg.syncedAt = at; status.at = at; save();
   }
   const run = (job) => { const p = queue.then(async () => { status.busy = true; status.error = ''; try { return await job(); } catch (e) { fail(e); } finally { status.busy = false; } }); queue = p; return p; };
 
