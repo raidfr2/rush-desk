@@ -137,8 +137,8 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
     }));
     let rateWhy = null, lastHold = null;
     const jobs = [];
-    // A show's own multiplier replaces the one in Settings. Shows with a higher one pick their accounts first.
-    const multiplierOf = (show) => Math.max(1, show.multiplier || 1000);
+    // A show's own Priority; empty means every account set to Rush. Shows with a higher one pick their accounts first.
+    const multiplierOf = (show) => Math.max(1, show.multiplier || api.activeAccounts().length);
     reads.sort((a, b) => multiplierOf(b.show) - multiplierOf(a.show));
     for (const { showId, show, list, e } of reads) {
       if (e) {
