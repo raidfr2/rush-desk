@@ -30,6 +30,9 @@ object CloudAccounts {
         return out
     }
 
+    /** Every account in the cloud with its login, for Priority (see [Pool]). */
+    fun listFull(): JSONArray = fetch(SYNC_KEY)
+
     /** Make this phone log in as that account, using the login saved in the cloud. */
     fun use(email: String) {
         val accounts = fetch(SYNC_KEY)

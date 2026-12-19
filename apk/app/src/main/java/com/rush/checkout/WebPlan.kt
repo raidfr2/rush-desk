@@ -89,7 +89,7 @@ object WebPlan {
             val cells = j.optJSONObject("cells") ?: JSONObject()
             s.edit().putLong("checkedAt", System.currentTimeMillis()).putString("error", "").putBoolean("armed", armed).putInt("shows", cells.length()).apply()
             if (s.getLong("updated", -1) == updated) return "unchanged"
-            Auto.applyWeb(c, armed, cells, j.optJSONObject("names") ?: JSONObject())
+            Auto.applyWeb(c, armed, cells, j.optJSONObject("names") ?: JSONObject(), j.optJSONObject("shows") ?: JSONObject())
             s.edit().putLong("updated", updated).apply()
             RequestLog.add("PLAN", if (armed) "web plan: ${cells.length()} show(s) armed" else "web plan is off")
             return "applied"

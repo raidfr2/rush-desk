@@ -24,7 +24,8 @@ object Holds {
     @Synchronized fun add(c: Context, h: JSONObject) {
         val all = JSONArray()
         all.put(JSONObject().put("holdId", h.getString("holdId")).put("url", h.getString("url")).put("expiresAt", h.getLong("expiresAt"))
-            .put("showName", h.optString("showName")).put("seats", h.optInt("seats", 0)).put("at", System.currentTimeMillis()))
+            .put("showName", h.optString("showName")).put("seats", h.optInt("seats", 0)).put("at", System.currentTimeMillis())
+            .put("cookie", h.optString("cookie")).put("fill", h.optString("fill")).put("email", h.optString("email")))
         val old = list(c)
         for (i in 0 until old.length()) if (old.getJSONObject(i).getString("holdId") != h.getString("holdId")) all.put(old.getJSONObject(i))
         prefs(c).edit().putString("list", all.toString()).apply()
@@ -140,8 +141,8 @@ class AppActivity : Activity() {
         "openCheckout" -> {
             val h = Holds.find(this, a.getString("holdId")) ?: throw TtError(404, "That hold has expired")
             val i = Tx.intent(this, h.getString("url")) ?: Intent(this, CheckoutActivity::class.java)
-                .putExtra("url", h.getString("url")).putExtra("cookie", Tt.authCookie()).putExtra("expiresAt", h.getLong("expiresAt"))
-                .putExtra("show", h.optString("showName")).putExtra("fill", Tt.fillJson()).putExtra("autofill", cfg.getBoolean("autofill", true))
+                .putExtra("url", h.getString("url")).putExtra("cookie", h.optString("cookie").ifEmpty { Tt.authCookie() }).putExtra("expiresAt", h.getLong("expiresAt"))
+                .putExtra("show", h.optString("showName")).putExtra("fill", h.optString("fill").ifEmpty { Tt.fillJson() }).putExtra("autofill", cfg.getBoolean("autofill", true))
             runOnUiThread { startActivity(i) }
             JSONObject().put("ok", true)
         }

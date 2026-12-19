@@ -38,8 +38,16 @@ object Tt {
         Proxies.init(c)
     }
 
-    private fun s(k: String) = prefs.getString(k, "") ?: ""
+    // A pooled account (another login from the cloud, used for Priority) runs on the thread that holds its session: everything below
+    // reads and writes that session's own values instead of this phone's saved login.
+    private val ses = ThreadLocal<MutableMap<String, String>?>()
+    fun <T> withSession(data: MutableMap<String, String>, f: () -> T): T { ses.set(data); try { return f() } finally { ses.remove() } }
+    private fun exp(): Long = ses.get()?.let { it["expiresAt"]?.toLongOrNull() ?: 0L } ?: prefs.getLong("expiresAt", 0)
+
+    private fun s(k: String): String { val m = ses.get(); return if (m != null) (m[k] ?: "") else (prefs.getString(k, "") ?: "") }
     private fun put(vararg kv: Pair<String, Any?>) {
+        val m = ses.get()
+        if (m != null) { for ((k, v) in kv) if (v == null) m.remove(k) else m[k] = v.toString(); return }
         val e = prefs.edit()
         for ((k, v) in kv) when (v) { null -> e.remove(k); is Long -> e.putLong(k, v); else -> e.putString(k, v.toString()) }
         e.apply()
@@ -117,7 +125,7 @@ object Tt {
 
     // refresh the token a little before it runs out (called before every hold so the checkout cookie is valid)
     fun ensureFresh() {
-        val exp = prefs.getLong("expiresAt", 0)
+        val exp = exp()
         if (s("refreshToken").isNotEmpty() && (exp == 0L || exp - System.currentTimeMillis() < 5 * 60_000)) { try { refresh() } catch (_: Exception) {} }
     }
 
@@ -127,7 +135,7 @@ object Tt {
         if (!::prefs.isInitialized) return null
         if (Looper.myLooper() != Looper.getMainLooper()) ensureFresh()
         val t = s("accessToken")
-        val exp = prefs.getLong("expiresAt", 0)
+        val exp = exp()
         return if (t.isNotEmpty() && exp - System.currentTimeMillis() > 30_000) t to exp else null
     }
 
@@ -349,7 +357,7 @@ object Tt {
     /** The login cookie TodayTix's own app gives its checkout WebView. */
     fun authCookie(): String {
         ensureFresh()
-        val left = Math.max(60L, Math.round(((prefs.getLong("expiresAt", 0).takeIf { it > 0 } ?: (System.currentTimeMillis() + 1_800_000)) - System.currentTimeMillis()) / 1000.0))
+        val left = Math.max(60L, Math.round(((exp().takeIf { it > 0 } ?: (System.currentTimeMillis() + 1_800_000)) - System.currentTimeMillis()) / 1000.0))
         return JSONObject().put("access_token", s("accessToken")).put("refresh_token", s("refreshToken"))
             .put("expires_in", left).put("token_type", "Bearer").put("scope", "customer").put("SameSite", "Strict").toString()
     }

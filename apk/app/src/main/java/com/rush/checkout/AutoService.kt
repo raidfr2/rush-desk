@@ -48,14 +48,14 @@ object Auto {
 
     /** Arm what the web plan says (see [WebPlan]): shows armed by hand on this phone are left alone, shows the plan dropped are disarmed.
      *  A showtime already held stays ticked off in "done", so re-reading the plan never places the same hold twice. */
-    @Synchronized fun applyWeb(c: Context, armed: Boolean, cells: JSONObject, names: JSONObject) {
+    @Synchronized fun applyWeb(c: Context, armed: Boolean, cells: JSONObject, names: JSONObject, shows: JSONObject = JSONObject()) {
         val o = all(c)
         for (k in o.keys().asSequence().toList()) if (o.getJSONObject(k).optBoolean("web") && (!armed || !cells.has(k))) o.remove(k)
         if (armed) for (sid in cells.keys()) {
             val cur = o.optJSONObject(sid)
             if (cur != null && !cur.optBoolean("web")) continue
             o.put(sid, JSONObject().put("name", names.optString(sid).ifEmpty { "Show $sid" }).put("qty", 2).put("picks", JSONArray()).put("web", true)
-                .put("cells", cells.getJSONObject(sid)).put("done", cur?.optJSONArray("done") ?: JSONArray()).put("at", System.currentTimeMillis()))
+                .put("cells", cells.getJSONObject(sid)).put("priority", shows.optJSONObject(sid)?.optInt("multiplier", 1)?.coerceIn(1, 1000) ?: 1).put("done", cur?.optJSONArray("done") ?: JSONArray()).put("at", System.currentTimeMillis()))
         }
         save(c, o)
     }
@@ -203,11 +203,14 @@ class AutoService : Service() {
                         val qty = if (q <= 0) 0 else q                    // 0 = any; a chosen number is never lowered
                         Auto.status(this, showId, (if (early) "Rush opens soon - trying…" else "Rush open - placing hold…") + left(w))
                         try {
-                            val h = Tt.rushHold(showId, stId, qty, name, maxT)
-                            Holds.add(this, h)
+                            val prio = if (webCells != null) cfg.optInt("priority", 1).coerceIn(1, 1000) else 1
+                            val got = if (prio > 1) priorityHolds(prio, showId, stId, qty, name, maxT) else listOf(Tt.rushHold(showId, stId, qty, name, maxT))
+                            for (x in got) Holds.add(this, x)
+                            val h = got.first()
+                            if (got.size > 1) RequestLog.add("AUTO", "priority $prio: ${got.size} holds landed for $name")
                             val more = Auto.markDone(this, showId, stId)     // picks left -> stay armed; otherwise one-shot, never stack holds
                             RequestLog.add("AUTO", "hold ${h.getString("holdId")} for $name (${h.optInt("seats")} seats)" + if (more) " - more picks left" else "")
-                            ready(h)
+                            for (x in got) ready(x)
                             break                                            // one hold at a time; the guard above waits for it to expire
                         } catch (e: Exception) {
                             val m = e.message ?: ""
@@ -232,11 +235,34 @@ class AutoService : Service() {
         }
     }
 
+    /**
+     * Priority: asks on [prio] accounts at the same time - this phone's own and prio-1 others from the cloud - and keeps every hold that lands.
+     * Throws this phone's own error when none lands (the same message the single-account path would give).
+     */
+    private fun priorityHolds(prio: Int, showId: String, stId: String, qty: Int, name: String, maxT: Int): List<JSONObject> {
+        val others = try { Pool.pick(prio - 1) } catch (e: Exception) { RequestLog.add("AUTO", "priority: cannot read the other accounts (${e.message}), using this phone's only"); emptyList() }
+        val out = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
+        var own: Exception? = null
+        val threads = ArrayList<Thread>()
+        threads.add(Thread { try { out.add(Tt.rushHold(showId, stId, qty, name, maxT)) } catch (e: Exception) { own = e } })
+        for (session in others) threads.add(Thread {
+            try {
+                out.add(Tt.withSession(session) {
+                    val h = Tt.rushHold(showId, stId, qty, name, maxT)
+                    h.put("cookie", Tt.authCookie()).put("fill", Tt.fillJson()).put("email", Tt.email)
+                })
+            } catch (_: Exception) {}
+        })
+        threads.forEach { it.start() }; threads.forEach { it.join(30_000) }
+        if (out.isEmpty()) throw own ?: TtError(502, "no account landed a hold")
+        return out.toList()
+    }
+
     /** A hold landed: open its checkout now if allowed, and always post a full-screen alert. */
     private fun ready(h: JSONObject) {
         val i = Tx.intent(this, h.getString("url")) ?: Intent(this, CheckoutActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .putExtra("url", h.getString("url")).putExtra("cookie", Tt.authCookie()).putExtra("expiresAt", h.getLong("expiresAt"))
-            .putExtra("show", h.optString("showName")).putExtra("fill", Tt.fillJson())
+            .putExtra("url", h.getString("url")).putExtra("cookie", h.optString("cookie").ifEmpty { Tt.authCookie() }).putExtra("expiresAt", h.getLong("expiresAt"))
+            .putExtra("show", h.optString("showName")).putExtra("fill", h.optString("fill").ifEmpty { Tt.fillJson() })
             .putExtra("autofill", getSharedPreferences("cfg", Context.MODE_PRIVATE).getBoolean("autofill", true))
         if (!CheckoutActivity.active && (AppActivity.visible || android.provider.Settings.canDrawOverlays(this))) try { startActivity(i) } catch (_: Exception) {}
         val id = h.getString("holdId").hashCode()
