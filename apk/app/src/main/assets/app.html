@@ -269,13 +269,28 @@ function webPlanBox() {
   const when = w.checkedAt ? new Date(w.checkedAt).toTimeString().slice(0, 5) : '';
   const msg = w.error ? "Can't read it: " + esc(w.error)
     : !w.checkedAt ? 'Nothing imported yet. Tap Import plan to take the plan from Rush Desk.'
-    : (w.armed ? 'Imported ' + w.shows + ' show(s)' : 'Imported - the plan was switched off in Rush Desk') + ' at ' + when;
+    : ('Imported ' + w.shows + ' show(s)') + ' at ' + when;
   return '<div class="st"><div class="grow" style="min-width:0"><div class="d">📡 Plan from Rush Desk</div><div class="k">' + msg + '</div>' +
-    '<div class="k">Read only. It changes only when you tap Import plan.</div></div></div>' +
+    '<div class="k">Edits here stay on this phone. It changes only when you tap Import plan.</div></div></div>' +
     '<div style="display:flex;gap:8px;margin:6px 0 12px"><button class="btn" data-act="webSync">⬇ Import plan</button></div>';
+}
+const TICKET_CHOICES = [['0', 'Off'], ['1', '1'], ['2', '2'], ['any', 'Any']];
+const seg = (f, t, list, cur) => '<div class="seg">' + list.map(([v, l]) => '<button type="button" class="chip' + (String(cur ?? '') === v ? ' on' : '') + '" data-act="pf" data-f="' + f + '" data-t="' + esc(t) + '" data-v="' + v + '">' + l + '</button>').join('') + '</div>';
+/** Edits only this phone's copy of one show. Nothing is sent to Rush Desk; importing again replaces it. */
+function planEditView() {
+  const e = S.pe, times = Object.keys(e.cells).sort();
+  return '<div class="pcard"><div class="pname">' + esc(e.name) + '</div>' +
+    '<div class="plab">Priority <span>accounts asked at the same time</span></div>' +
+    '<div class="step"><button type="button" class="chip" data-act="pfStep" data-d="-1">−</button>' +
+    '<input type="number" min="1" max="1000" step="1" inputmode="numeric" data-pf="priority" value="' + esc(e.priority) + '">' +
+    '<button type="button" class="chip" data-act="pfStep" data-d="1">+</button><button type="button" class="chip" data-act="pfStep" data-d="5">+5</button>' +
+    '<button type="button" class="chip" data-act="pfStep" data-d="max">Max</button></div>' +
+    times.map((t) => '<div class="ptime"><div class="plab">' + esc(fmtTime(t)) + '</div><div class="k">Tickets</div>' + seg('cell', t, TICKET_CHOICES, e.cells[t] === 'a' ? 'any' : e.cells[t]) + '</div>').join('') +
+    '</div><div style="display:flex;gap:10px;margin:6px 0 18px"><button class="btn" data-act="planSave">Save on this phone</button><button class="btn ghost" data-act="planClose">Cancel</button></div>';
 }
 function planView() {
   const list = Object.values(S.autos);
+  if (S.pe) return '<h1>Plan</h1><p class="sub">Only changes this phone. The plan in Rush Desk is not touched.</p>' + planEditView();
   return '<h1>Plan</h1>' + webPlanBox() + (list.length
     ? '<p class="sub">The phone watches these shows in the background and places the holds the moment rush opens. You still pay yourself.</p>' +
       list.map((a) => {
@@ -283,7 +298,7 @@ function planView() {
         const times = Object.keys(a.cells || {}).sort().map((t) => esc(t) + ' ×' + (a.cells[t] === 'a' || a.cells[t] === 'any' ? 'Any' : esc(a.cells[t]))).join(' · ');
         return '<div class="st"><div class="grow" style="min-width:0"><div class="d" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(a.name) + '</div>' +
           '<div class="k">' + (a.web ? '📡 ' + (times || 'no times') + ' · Priority ' + esc(a.priority || 1000) : esc(qtyLabel(a.qty)) + ' · ' + (picks.length ? picks.map((p) => (done.includes(p.id) ? '✓ ' : '') + esc(p.label)).join(', ') : 'first rush window')) + '</div>' +
-          '<div class="k">' + esc(a.msg || 'Armed') + '</div></div><button class="btn small danger" data-act="autoOff" data-id="' + esc(a.showId) + '">Turn off</button></div>'; }).join('')
+          '<div class="k">' + esc(a.msg || 'Armed') + '</div></div><div style="display:flex;flex-direction:column;gap:6px"><button class="btn small" data-act="planEdit" data-id="' + esc(a.showId) + '"' + (a.web ? '' : ' hidden') + '>✎ Edit</button><button class="btn small danger" data-act="autoOff" data-id="' + esc(a.showId) + '">Turn off</button></div></div>'; }).join('')
     : '<p class="sub">Nothing armed. Import the plan, or open a show and switch on Auto hold.</p>');
 }
 
@@ -417,6 +432,22 @@ document.addEventListener('click', async (ev) => {
       catch (e) { toast(e.message, true); }
       finally { S.busy = false; render(); }
     }
+    else if (act === 'planEdit') {
+      const a = S.autos[d.id]; if (a) S.pe = { id: d.id, name: a.name, priority: a.priority || 1000, cells: { ...(a.cells || {}) } };
+      render();
+    }
+    else if (act === 'pf') {
+      if (S.pe) { S.pe.cells[d.t] = d.v === 'any' ? 'a' : Number(d.v); ev.target.parentElement.querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c === ev.target)); }
+    }
+    else if (act === 'pfStep') {
+      if (S.pe) { S.pe.priority = d.d === 'max' ? 1000 : Math.max(1, Math.min(1000, (Number(S.pe.priority) || 1000) + Number(d.d))); ev.target.parentElement.querySelector('input').value = S.pe.priority; }
+    }
+    else if (act === 'planClose') { S.pe = undefined; render(); }
+    else if (act === 'planSave') {
+      try { await native('autoEdit', { showId: S.pe.id, priority: S.pe.priority, cells: S.pe.cells }); S.pe = undefined; await loadAutos(); toast('Saved on this phone only'); }
+      catch (e) { toast(e.message, true); }
+      render();
+    }
     else if (act === 'proxyImport') {
       try { S.px = await native('proxyImport'); toast(S.px.count + ' proxies imported'); } catch (e) { toast(e.message, true); }
       render();
@@ -425,7 +456,7 @@ document.addEventListener('click', async (ev) => {
       try {
         S.web = await native('webPlanSync'); await loadAutos();
         if (S.web.error) toast("Can't read the plan: " + S.web.error, true);
-        else toast(S.web.armed ? 'Plan imported - ' + S.web.shows + ' show(s)' : 'Plan imported - it is switched off in Rush Desk');
+        else toast('Plan imported - ' + S.web.shows + ' show(s)');
       } catch (e) { toast(e.message, true); }
       render();
     }
@@ -456,8 +487,12 @@ document.addEventListener('click', async (ev) => {
     else if (act === 'backLogin') { S.login.step = 1; render(); }
     else if (act === 'saveProfile') { S.status = await native('saveProfile', { pickupName: $('#pn').value, phone: $('#ph').value }); toast('Saved'); }
     else if (act === 'screen') native('openScreen', { name: d.n });
-    else if (act === 'logout') { S.status = await native('logout'); S.holds = []; S.shows = null; S.autos = {}; render(); }
+    else if (act === 'logout') { S.status = await native('logout'); S.pe = undefined; S.holds = []; S.shows = null; S.autos = {}; render(); }
   } catch (e) { toast(e.message, true); }
+});
+document.addEventListener('change', (ev) => {
+  const el = ev.target;
+  if (S.pe && el.dataset && el.dataset.pf === 'priority') { const n = Math.min(1000, Math.floor(Number(el.value) || 0)); S.pe.priority = n >= 1 ? n : 1000; el.value = S.pe.priority; }
 });
 document.addEventListener('input', (ev) => { if (ev.target.id === 'q') { S.q = ev.target.value; renderList(); } });
 

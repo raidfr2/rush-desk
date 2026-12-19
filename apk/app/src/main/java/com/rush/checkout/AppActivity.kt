@@ -130,6 +130,7 @@ class AppActivity : Activity() {
         }
         "holds" -> Holds.list(this)
         "autoList" -> Auto.list(this)
+        "autoEdit" -> { Auto.editWeb(this, a.getString("showId"), a.getInt("priority"), a.getJSONObject("cells")); Auto.list(this) }
         "autoSet" -> {
             if (a.optBoolean("on") && !Tt.loggedIn) throw TtError(401, "not logged in")
             Auto.set(this, a.getString("showId"), a.optString("name"), a.optInt("qty", 2), a.optBoolean("on"), a.optJSONArray("picks"))

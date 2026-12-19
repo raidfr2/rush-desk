@@ -60,6 +60,12 @@ object Auto {
         save(c, o)
     }
 
+    /** Changes this phone's copy of a plan show (Priority, tickets per time). Nothing leaves the phone; the next import replaces it. */
+    @Synchronized fun editWeb(c: Context, showId: String, priority: Int, cells: JSONObject) {
+        val o = all(c); val s = o.optJSONObject(showId) ?: return
+        s.put("priority", priority.coerceIn(1, 1000)).put("cells", cells); save(c, o)
+    }
+
     fun list(c: Context): JSONArray {
         val o = all(c); val out = JSONArray()
         for (k in o.keys()) { val s = o.getJSONObject(k); out.put(JSONObject(s.toString()).put("showId", k)) }
