@@ -289,7 +289,7 @@ function planEditView() {
     return '<div class="pcard"><div class="pname">' + esc(sh.name || 'Show ' + id) + '</div>' +
       '<div class="plab">Priority <span>accounts asked at the same time</span></div>' +
       '<div class="step"><button type="button" class="chip" data-act="pfStep" data-id="' + esc(id) + '" data-d="-1">−</button>' +
-      '<input type="number" min="1" max="1000" step="1" inputmode="numeric" data-pf="multiplier" data-id="' + esc(id) + '" value="' + esc(sh.multiplier || '') + '" placeholder="1">' +
+      '<input type="number" min="1" max="1000" step="1" inputmode="numeric" data-pf="multiplier" data-id="' + esc(id) + '" value="' + esc(sh.multiplier || 1000) + '" placeholder="1000">' +
       '<button type="button" class="chip" data-act="pfStep" data-id="' + esc(id) + '" data-d="1">+</button>' +
       '<button type="button" class="chip" data-act="pfStep" data-id="' + esc(id) + '" data-d="5">+5</button></div>' +
       '<div class="plab">Carts <span>holds for this show</span></div>' + seg('carts', id, '', CART_CHOICES, sh.carts) +
@@ -458,9 +458,9 @@ document.addEventListener('click', async (ev) => {
     }
     else if (act === 'pfStep') {
       const sh = S.pe && S.pe[d.id]; if (sh) {
-        const n = Math.max(0, Math.min(1000, (Number(sh.multiplier) || 1) + Number(d.d)));
+        const n = Math.max(0, Math.min(1000, (Number(sh.multiplier) || 1000) + Number(d.d)));
         if (n > 1 || Number(d.d) > 0) sh.multiplier = Math.max(1, n); else delete sh.multiplier;
-        const inp = ev.target.parentElement.querySelector('input'); inp.value = sh.multiplier || '';
+        const inp = ev.target.parentElement.querySelector('input'); inp.value = sh.multiplier || 1000;
       }
     }
     else if (act === 'planClose') { S.pe = undefined; render(); }
@@ -516,7 +516,7 @@ document.addEventListener('change', (ev) => {
   if (!f || !S.pe) return;
   const sh = S.pe[el.dataset.id]; if (!sh) return;
   const t = el.dataset.t, v = el.type === 'checkbox' ? el.checked : el.value;
-  if (f === 'multiplier') { const n = Math.min(1000, Math.floor(Number(v) || 0)); if (n >= 1) sh.multiplier = n; else delete sh.multiplier; el.value = n >= 1 ? n : ''; }
+  if (f === 'multiplier') { const n = Math.min(1000, Math.floor(Number(v) || 0)); if (n >= 1) sh.multiplier = n; else delete sh.multiplier; el.value = n >= 1 ? n : 1000; }
   else if (f === 'stopNoSeats') { if (v) sh.stopNoSeats = true; else delete sh.stopNoSeats; }
 });
 document.addEventListener('input', (ev) => { if (ev.target.id === 'q') { S.q = ev.target.value; renderList(); } });

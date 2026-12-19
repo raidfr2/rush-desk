@@ -138,7 +138,7 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
     let rateWhy = null, lastHold = null;
     const jobs = [];
     // A show's own multiplier replaces the one in Settings. Shows with a higher one pick their accounts first.
-    const multiplierOf = (show) => Math.max(1, show.multiplier || s.cartMultiplier || 1);
+    const multiplierOf = (show) => Math.max(1, show.multiplier || 1000);
     reads.sort((a, b) => multiplierOf(b.show) - multiplierOf(a.show));
     for (const { showId, show, list, e } of reads) {
       if (e) {

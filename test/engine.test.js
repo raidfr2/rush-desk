@@ -22,7 +22,7 @@ function setup(opts = {}) {
     unlock: async (id) => { calls.unlock.push(id); },
     trash: (id, why) => { calls.trashed.push([id, why]); const i = accounts.findIndex((x) => x.id === id); if (i >= 0) accounts.splice(i, 1); return true; },
   };
-  const store = { plan: { armed, shows: { s1: { name: 'Show', cells: { '19:00': want } } } }, state: { done: {}, fails: {}, holds: {}, carts: {} }, save() {} };
+  const store = { plan: { armed, shows: { s1: { name: 'Show', cells: { '19:00': want }, multiplier: opts.mult || 1 } } }, state: { done: {}, fails: {}, holds: {}, carts: {} }, save() {} };
   const s = clean(settings);
   const engine = createEngine({ api, store, checkout: async (h) => { calls.opened.push(h.holdId); }, settings: () => s, now: () => t, log: () => {}, deviceActive: opts.deviceActive });
   return { engine, store, calls, window, advance: (ms) => { t += ms; }, now: () => t };
@@ -170,6 +170,7 @@ test('with too few accounts for everything, the show with the higher multiplier 
   const accounts = [{ id: 'a1', email: '1@b.c' }];
   const t = setup({ want: 1, accounts });
   t.store.plan.shows.s2 = { name: 'Favourite', cells: { '19:00': 1 }, multiplier: 3 };
+  t.store.plan.shows.s1.multiplier = 1;
   await t.engine.tick();
   assert.equal(t.store.state.holds.a1.name, 'Favourite');
 });

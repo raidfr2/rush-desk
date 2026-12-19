@@ -55,7 +55,7 @@ object Auto {
             val cur = o.optJSONObject(sid)
             if (cur != null && !cur.optBoolean("web")) continue
             o.put(sid, JSONObject().put("name", names.optString(sid).ifEmpty { "Show $sid" }).put("qty", 2).put("picks", JSONArray()).put("web", true)
-                .put("cells", cells.getJSONObject(sid)).put("priority", shows.optJSONObject(sid)?.optInt("multiplier", 1)?.coerceIn(1, 1000) ?: 1).put("done", cur?.optJSONArray("done") ?: JSONArray()).put("at", System.currentTimeMillis()))
+                .put("cells", cells.getJSONObject(sid)).put("priority", shows.optJSONObject(sid)?.optInt("multiplier", 1000)?.coerceIn(1, 1000) ?: 1000).put("done", cur?.optJSONArray("done") ?: JSONArray()).put("at", System.currentTimeMillis()))
         }
         save(c, o)
     }
@@ -203,7 +203,7 @@ class AutoService : Service() {
                         val qty = if (q <= 0) 0 else q                    // 0 = any; a chosen number is never lowered
                         Auto.status(this, showId, (if (early) "Rush opens soon - trying…" else "Rush open - placing hold…") + left(w))
                         try {
-                            val prio = if (webCells != null) cfg.optInt("priority", 1).coerceIn(1, 1000) else 1
+                            val prio = if (webCells != null) cfg.optInt("priority", 1000).coerceIn(1, 1000) else 1
                             val got = if (prio > 1) priorityHolds(prio, showId, stId, qty, name, maxT) else listOf(Tt.rushHold(showId, stId, qty, name, maxT))
                             for (x in got) Holds.add(this, x)
                             val h = got.first()

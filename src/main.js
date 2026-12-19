@@ -97,9 +97,9 @@ server.listen(PORT, '127.0.0.1', () => {
   checkout.ensureChrome().then((c) => { if (c.installed) note('Chrome was missing: installed at ' + c.exe); }, (e) => note('chrome: ' + e.message));
   const pull = () => sync.pull().then((changed) => { if (changed) { note('accounts updated from the cloud'); engine.forget(); engine.kick(); } });
   pull(); setInterval(pull, 60e3).unref();   // a minute: plan changes made on the phone reach this PC quickly
-  // Lottery wins: every active account's entries, soon after start and then again a minute after each check.
+  // Lottery wins: every active account's entries, soon after start and then again a minute after each check. Nothing is asked while the plan is off.
   // The next check starts a minute after the last one ends, so two never overlap.
-  const lotteryCheck = () => lottery.check().catch((e) => note('lottery: ' + e.message)).finally(() => setTimeout(lotteryCheck, 60e3).unref());
+  const lotteryCheck = () => (store.plan.armed ? lottery.check() : Promise.resolve()).catch((e) => note('lottery: ' + e.message)).finally(() => setTimeout(lotteryCheck, 60e3).unref());
   setTimeout(lotteryCheck, 15e3).unref();
   const count = () => counter.tick().catch((e) => note('counter: ' + e.message));
   setTimeout(count, 20e3).unref(); setInterval(count, 15e3).unref();
