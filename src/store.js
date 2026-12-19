@@ -90,14 +90,15 @@ function openStore(dir) {
     settings: clean(read('settings', {})),
     state: normalizeState(read('state', {})),
     stars: read('stars', { ids: [] }),
-    proxies: read('proxies', { list: [] }).list.map((p) => String(p || '').trim()).filter(Boolean),
+    proxies: read('proxies', { list: [] }).list.map((p) => String(p || '').trim()).filter(Boolean),   // for Rush accounts
+    lotteryProxies: (read('proxies', {}).lottery || []).map((p) => String(p || '').trim()).filter(Boolean),   // for Lottery-only accounts; empty = the Rush list
     save() {
       write('stars', store.stars);
       write('accounts', { list: store.accounts });
       write('plan', store.plan);
       write('settings', store.settings);
       write('state', store.state);
-      write('proxies', { list: store.proxies });
+      write('proxies', { list: store.proxies, lottery: store.lotteryProxies });
       if (store.onSave) store.onSave();
     },
     log(type, text) {

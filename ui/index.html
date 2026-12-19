@@ -750,11 +750,13 @@ function syncCard() {
     <h3>Updates</h3><div class="card row"><div class="mut">Version ${esc(u ? u.version : '?')}${u && u.ready ? ' · ' + esc(u.latest) + ' installed, restart to use it' : u && u.latest ? ' · latest ' + esc(u.latest) : ''}${u && u.error ? ' · <span class="bad">' + esc(u.error) + '</span>' : ''}<br>New versions are downloaded by themselves.</div><button data-a="checkupdate">Check now</button></div>`;
 }
 
+let pxKind = 'rush';   // which list the Proxies page shows: 'rush' or 'lottery'
 function proxiesView() {
-  const list = S.proxies || [];
+  const list = (pxKind === 'lottery' ? S.lotteryProxies : S.proxies) || [];
   $('#main').innerHTML = `<div class="page-head"><div><h2>Proxies</h2><p class="mut">One proxy per line. Every request is sent through a random one; when a hold lands, its checkout opens in Chrome through that same proxy. Supported: <b>http://</b>, <b>https://</b> and <b>socks5://</b>, optionally with <b>user:pass@</b>. Lines that don't parse are ignored. Empty list = no proxy.</p></div></div>
+    <div class="row" style="margin-bottom:8px"><span><button type="button" data-a="pxkind" data-k="rush"${pxKind === 'rush' ? ' class="pri"' : ''}>Rush proxies (${(S.proxies || []).length})</button> <button type="button" data-a="pxkind" data-k="lottery"${pxKind === 'lottery' ? ' class="pri"' : ''}>Lottery proxies (${(S.lotteryProxies || []).length})</button></span>${pxKind === 'lottery' ? '<span class="mut">Used by Lottery-only accounts. Empty = they use the Rush proxies.</span>' : '<span class="mut">Used by Rush accounts (and accounts used for both).</span>'}</div>
     <form id="proxyform" class="card"><textarea name="proxies" rows="10" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace;font-size:12.5px">${esc(list.join('\n'))}</textarea>
-    <div class="row" style="margin-top:10px"><span class="mut">${list.length} proxy${list.length === 1 ? '' : 'ies'} saved</span><span><button type="button" data-a="proxyimport" title="Replace this list with the one in the cloud">Import</button> <button type="button" data-a="proxyexport" title="Send this list to the cloud for your other PCs and the phone">Export</button> <button type="button" data-a="proxytest">Test proxies</button> <button class="pri">Save proxies</button></span></div></form>
+    <div class="row" style="margin-top:10px"><span class="mut">${list.length} proxy${list.length === 1 ? '' : 'ies'} saved</span><span><button type="button" data-a="proxyimport" title="Replace both lists (Rush and Lottery) with the ones in the cloud">Import</button> <button type="button" data-a="proxyexport" title="Send this list to the cloud for your other PCs and the phone">Export</button> <button type="button" data-a="proxytest">Test proxies</button> <button class="pri">Save proxies</button></span></div></form>
     <div class="card" id="pxusage" style="margin-top:14px"></div>
     <div id="proxyresult"></div>
     <div class="card" style="margin-top:14px"><b>Open Chrome through a proxy</b> <p class="mut" style="margin:6px 0">A new Chrome opens TodayTix through the proxy you pick. Nothing is signed in.</p>
@@ -800,7 +802,7 @@ document.addEventListener('click', (e) => {
   const a = b.dataset.a, id = b.dataset.id;
   if (a === 'defaults') return fillDefaults();
   if (a === 'giftcheck') return giftCheck();
-  if (a === 'proxyopen') return act(async () => { const v = $('#pxpick').value; toast('Opening Chrome through the proxy…'); const r = await api('proxies/open', { index: v }); toast(`Chrome opened through ${r.host}:${r.port}`); });
+  if (a === 'proxyopen') return act(async () => { const v = $('#pxpick').value; toast('Opening Chrome through the proxy…'); const r = await api('proxies/open', { index: v, kind: pxKind }); toast(`Chrome opened through ${r.host}:${r.port}`); });
   if (a === 'giftopen') return act(async () => { const acc = $('#gfform').elements.acc.value; toast('Opening TodayTix in Chrome…'); await api('giftcards/open', { accountId: acc }); toast('Add tickets and go to checkout in that window, then press Check codes'); });
   if (a === 'pause') { paused = !paused; b.textContent = paused ? 'Resume' : 'Pause'; b.classList.toggle('pri', paused); return; }
   if (a === 'arm') return act(() => api('plan/armed', { armed: !S.plan.armed }));
@@ -852,9 +854,10 @@ document.addEventListener('click', (e) => {
     toast(`Copied ${r.rows} order(s). Open a Google Sheet, click cell A1 and press Ctrl+V.` + (r.linkError ? ' Some ticket links could not be made, so those cells are blank: ' + r.linkError : ''));
   });
   if (a === 'csv') return jobRun('Making CSV', 'Reading your upcoming orders', () => api('orders/csv', {}), (r) => r.rows + ' order(s) saved to ' + r.file + (r.linkError ? '. Some ticket links could not be made, so those cells are blank: ' + r.linkError : ''));
-  if (a === 'proxyexport') return act(async () => { await api('proxies', { list: $('#proxyform').elements.proxies.value.split(/\r?\n/) }); const r = await api('proxies/export', {}); S = await api('state'); proxiesView(); toast('Exported ' + r.count + ' proxies to the cloud'); });
+  if (a === 'pxkind') { pxKind = b.dataset.k; proxyRes = null; proxyResFor = ''; return proxiesView(); }
+  if (a === 'proxyexport') return act(async () => { await api('proxies', { list: $('#proxyform').elements.proxies.value.split(/\r?\n/), kind: pxKind }); const r = await api('proxies/export', {}); S = await api('state'); proxiesView(); toast('Exported ' + r.count + ' proxies (Rush and Lottery) to the cloud'); });
   if (a === 'proxyimport') return act(async () => { const r = await api('proxies/import', {}); S = await api('state'); proxiesView(); toast('Imported ' + r.count + ' proxies from the cloud'); });
-  if (a === 'proxytest') return act(async () => { const f = $('#proxyform'); await api('proxies', { list: f.elements.proxies.value.split(/\r?\n/) }); proxyRes = null; proxyResFor = ''; await api('proxies/test', {}); S = await api('state'); proxiesView(); });
+  if (a === 'proxytest') return act(async () => { const f = $('#proxyform'); await api('proxies', { list: f.elements.proxies.value.split(/\r?\n/), kind: pxKind }); proxyRes = null; proxyResFor = ''; await api('proxies/test', { kind: pxKind }); S = await api('state'); proxiesView(); });
   if (a === 'jobmin') { const j = jobs.get(Number(id)); if (j) { j.min = !j.min; jobsDraw(); } return; }
   if (a === 'jobclose') { jobs.delete(Number(id)); jobsDraw(); return; }
   if (a === 'qr') { openTickets.has(id) ? openTickets.delete(id) : openTickets.add(id); return renderTickets(); }
@@ -927,7 +930,7 @@ document.addEventListener('submit', (e) => {
   clickedBtn = null;
   e.preventDefault();
   const f = e.target;
-  if (f.id === 'proxyform') return act(async () => { await api('proxies', { list: f.elements.proxies.value.split(/\r?\n/) }); S = await api('state'); toast('Proxies saved'); });
+  if (f.id === 'proxyform') return act(async () => { await api('proxies', { list: f.elements.proxies.value.split(/\r?\n/), kind: pxKind }); S = await api('state'); toast('Proxies saved'); });
   if (f.id === 'form') {
     const body = {};
     for (const x of S.fields) { const el = f.elements[x.key]; body[x.key] = x.type === 'toggle' ? el.checked : el.value; }

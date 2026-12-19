@@ -145,6 +145,17 @@ test('Export sends this PC\'s proxies to the cloud, Import replaces the other PC
   assert.deepEqual(b.store.proxies, ['1.2.3.4:80:u:p']);
 });
 
+test('Rush and Lottery proxy lists are both synced', async () => {
+  const c = cloud();
+  const a = pc(c, []), b = pc(c, []);
+  b.store.proxies = []; b.store.lotteryProxies = [];
+  a.store.proxies = ['1.1.1.1:1:u:p']; a.store.lotteryProxies = ['2.2.2.2:2:u:p'];
+  await a.sync.proxiesExport();
+  await b.sync.useKey(a.sync.key());
+  assert.deepEqual(b.store.proxies, ['1.1.1.1:1:u:p']);
+  assert.deepEqual(b.store.lotteryProxies, ['2.2.2.2:2:u:p']);
+});
+
 test('a long account list is cut into pieces under the cloud size limit, and another PC gets all of it', async () => {
   const c = cloud();
   const many = Array.from({ length: 700 }, (_, i) => acct({ email: `user${i}@x.com`, accessToken: 'x'.repeat(1000) }));

@@ -15,15 +15,17 @@ function randomPhone() {
   return lead() + digits(2) + lead() + digits(2) + digits(4);
 }
 
-function createPool({ store, settings, fetch, trace }) {
+function createPool({ store, settings, fetch, lotteryFetch, trace }) {
   const clients = new Map();   // account id -> its client (each client refreshes its own token)
   let ordersProg = null;       // progress of the My shows check: { done, total, failed, running }
   const pending = new Map();   // e-mail -> account being logged in, not yet in the list (several can wait at once)
 
   const byId = (id) => store.accounts.find((a) => a.id === id);
+  /** An account used only for the lottery goes out through the Lottery proxies; everything else through the Rush ones. */
+  const fetchFor = (a) => (a && a.use === 'lottery' && lotteryFetch ? lotteryFetch : fetch);
   const clientFor = (id) => {
     let c = clients.get(id);
-    if (!c) { c = createClient({ store, settings, fetch, trace, account: () => byId(id) }); clients.set(id, c); }
+    if (!c) { c = createClient({ store, settings, fetch: fetchFor(byId(id)), trace, account: () => byId(id) }); clients.set(id, c); }
     return c;
   };
   /** Active, signed-in accounts; with a kind ('rush' or 'lottery'), only those used for it. */
@@ -67,14 +69,14 @@ function createPool({ store, settings, fetch, trace }) {
       }
       const p = { id: crypto.randomUUID(), email: e, active: true, ...(USES.includes(use) ? { use } : {}) };
       pending.set(e, p);
-      try { await createClient({ store, settings, fetch, trace, account: () => p }).loginRequest(e, names); }
+      try { await createClient({ store, settings, fetch: fetchFor(p), trace, account: () => p }).loginRequest(e, names); }
       catch (err) { pending.delete(e); throw err; }
     },
     async loginVerify(email, code) {
       const e = String(email || '').trim().toLowerCase();
       const p = pending.get(e);
       if (!p) throw new Error('Ask for the code for that e-mail first');
-      await createClient({ store, settings, fetch, trace, account: () => p }).loginVerify(e, code);
+      await createClient({ store, settings, fetch: fetchFor(p), trace, account: () => p }).loginVerify(e, code);
       store.accounts.push(p);
       clients.delete(p.id);
       pending.delete(e);

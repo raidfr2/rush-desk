@@ -47,7 +47,8 @@ process.on('unhandledRejection', (e) => note('rejected: ' + (e?.stack || e)));
 const settings = () => store.settings;
 const trace = (type, text, key) => store.detail(type, text, key);
 const fetch = proxyFetch({ proxies: () => store.proxies, trace });
-const client = createPool({ store, settings, trace, fetch });
+const lotteryFetch = proxyFetch({ proxies: () => (store.lotteryProxies.length ? store.lotteryProxies : store.proxies), trace });   // Lottery accounts: their own list, else the Rush one
+const client = createPool({ store, settings, trace, fetch, lotteryFetch });
 const checkout = createCheckout({ settings, dataDir, authCookie: (accountId, minLife) => client.authCookie(accountId, minLife), proxies: () => store.proxies,
   fixPath: (chromePath) => { store.settings = clean({ ...store.settings, chromePath }); store.save(); } });
 const engine = createEngine({ api: client, store, settings, checkout: (hold) => checkout.open(hold), log: (type, text) => store.log(type, text), trace });

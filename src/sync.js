@@ -104,10 +104,10 @@ function createSync({ store, fetch = globalThis.fetch, project = PROJECT, apiKey
   });
   const proxyDoc = syncedDoc('proxies', {
     present: () => Array.isArray(store.proxies),
-    state: () => JSON.stringify(store.proxies || []),
-    payload: (at) => ({ v: 1, updated: at, list: store.proxies || [] }),
-    take: (j) => { store.proxies = Array.isArray(j.list) ? j.list.map((p) => String(p || '').trim()).filter(Boolean) : []; },
-    empty: () => !(store.proxies || []).length,
+    state: () => JSON.stringify([store.proxies || [], store.lotteryProxies || []]),
+    payload: (at) => ({ v: 1, updated: at, list: store.proxies || [], lottery: store.lotteryProxies || [] }),   // list = Rush (the phone reads it)
+    take: (j) => { const clean = (l) => (Array.isArray(l) ? l.map((p) => String(p || '').trim()).filter(Boolean) : []); store.proxies = clean(j.list); store.lotteryProxies = clean(j.lottery); },
+    empty: () => !(store.proxies || []).length && !(store.lotteryProxies || []).length,
   });
   const syncExtras = async () => { const a = await planDoc.sync(), b = await proxyDoc.sync(); return a || b; };
   const extrasSame = () => planDoc.same() && proxyDoc.same();

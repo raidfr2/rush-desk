@@ -224,7 +224,7 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     'GET /api/state': () => ({
       loggedIn: client.loggedIn(), accounts: client.accounts(),
       plan: store.plan, settings: store.settings, fields: FIELDS, groups: GROUPS, holds: liveHolds(), done: store.state.done, fails: store.state.fails,
-      ...engine.state(), wins: lottery ? lottery.list() : [], log: store.logs().slice(0, 80), now: Date.now(), stars: store.stars.ids, proxies: store.proxies, proxyUsage: proxyUsage.snapshot(),
+      ...engine.state(), wins: lottery ? lottery.list() : [], log: store.logs().slice(0, 80), now: Date.now(), stars: store.stars.ids, proxies: store.proxies, lotteryProxies: store.lotteryProxies, proxyUsage: proxyUsage.snapshot(),
       orders: client.ordersProgress ? client.ordersProgress() : null, login: { rush: loginJobs.rush && { ...loginJobs.rush }, lottery: loginJobs.lottery && { ...loginJobs.lottery } }, proxyTest: proxyTestView(false), inbox: { rush: inbox ? inbox.status() : null, lottery: lotteryInbox ? lotteryInbox.status() : null }, ticketKey: publisher?.keyInfo?.() || null, sync: sync ? sync.status() : null, update: updater ? updater.status() : null,
     }),
     'GET /api/shows': async (_b, q) => ({ shows: await client.shows(q.get('city') || store.settings.city) }),
@@ -419,16 +419,16 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     'GET /api/proxies/test': () => proxyTestView(true) || { total: 0, done: 0, ok: 0, running: false, results: [] },
     // Opens Chrome through one saved proxy ("random" = any of them). Nothing is signed in.
     'POST /api/proxies/open': async (b) => {
-      const list = cleanList(store.proxies);
+      const list = cleanList(b.kind === 'lottery' ? store.lotteryProxies : store.proxies);
       const picked = b.index === 'random' ? randomProxy(list) : parseProxy(list[Number(b.index)]);
       if (!picked) throw new Error('No proxy to use. Save one on this page first.');
       await checkout.visitWith(picked, 'https://www.todaytix.com/');
       return { host: picked.host, port: picked.port };
     },
     // Tests every saved proxy against TodayTix a few at a time. Returns at once; poll GET /api/proxies/test or the state.
-    'POST /api/proxies/test': async () => {
+    'POST /api/proxies/test': async (b = {}) => {
       if (proxyTest && proxyTest.running) throw new Error('A proxy test is already running');
-      const list = cleanList(store.proxies);
+      const list = cleanList(b.kind === 'lottery' ? store.lotteryProxies : store.proxies);
       if (!list.length) throw new Error('There are no proxies saved to test');
       const run = proxyTest = { total: list.length, done: 0, ok: 0, running: true, results: [] };
       const lines = list.map((raw, i) => ({ line: i + 1, proxy: parseProxy(raw), raw }));
@@ -448,9 +448,9 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
     },
     'GET /api/requests': () => requests.snapshot(),
     'POST /api/proxies/usage/reset': () => { proxyUsage.reset(); return proxyUsage.snapshot(); },
-    'POST /api/proxies/export': async () => { if (!sync) throw new Error('Cloud sync is off'); await sync.proxiesExport(); return { count: (store.proxies || []).length }; },
-    'POST /api/proxies/import': async () => { if (!sync) throw new Error('Cloud sync is off'); if (!(await sync.proxiesImport())) throw new Error('No proxies in the cloud yet: Export from the other PC first'); changed(); return { count: (store.proxies || []).length }; },
-    'POST /api/proxies': (b) => { store.proxies = cleanList(Array.isArray(b.list) ? b.list : String(b.list || '').split(/\r?\n/)); changed(); return { proxies: store.proxies }; },
+    'POST /api/proxies/export': async () => { if (!sync) throw new Error('Cloud sync is off'); await sync.proxiesExport(); return { count: (store.proxies || []).length + (store.lotteryProxies || []).length }; },
+    'POST /api/proxies/import': async () => { if (!sync) throw new Error('Cloud sync is off'); if (!(await sync.proxiesImport())) throw new Error('No proxies in the cloud yet: Export from the other PC first'); changed(); return { count: (store.proxies || []).length + (store.lotteryProxies || []).length }; },
+    'POST /api/proxies': (b) => { const l = cleanList(Array.isArray(b.list) ? b.list : String(b.list || '').split(/\r?\n/)); if (b.kind === 'lottery') store.lotteryProxies = l; else store.proxies = l; changed(); return { proxies: store.proxies, lotteryProxies: store.lotteryProxies }; },
     'POST /api/settings': (b) => { store.settings = clean({ ...store.settings, ...b }); changed(); return store.settings; },
     'POST /api/hold/now': async (b) => {
       const win = (await client.windows(b.showId)).find((w) => w.showtimeId === String(b.showtimeId));
