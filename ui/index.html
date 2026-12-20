@@ -222,7 +222,7 @@ async function refreshOnce() {
     const l = S.login && S.login[kind];
     if (loginUi[kind] && l) loginUi[kind].update(`${KINDS[kind].name}: logging in ${l.done}/${l.total}`, `${l.ok} added${l.running ? `, ${l.running} in progress right now` : ''}. Asking for each code and reading it from the mailbox.`);
   }
-  if (tab === 'proxies') { proxyTestDraw(); proxyUsageDraw(); }
+  if (tab === 'proxies' || tab === 'lotteryprox') { proxyTestDraw(); proxyUsageDraw(); }
   header(); holdCard();
   if (tab === 'won') wonView();
   if (tab === 'trashacc') trashView();
@@ -232,9 +232,9 @@ async function refreshOnce() {
   if (tab === 'detail') { nextLine(); if (!paused) await detailLines(); }
 }
 function header() {
-  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['lottery', 'Lottery'], ['won', 'Won lottery'], ['counter', 'Counter'], ['requests', 'Requests'], ['gift', 'Gift cards'], ...Object.entries(KINDS).map(([kind, k]) => { const n = (S.accounts || []).filter((a) => usableFor(a, kind)).length; return [k.tab, k.name + ' accounts' + (n ? ` (${n})` : '')]; }), ['trashacc', 'Trash accounts' + ((S.accounts || []).some((a) => a.trash) ? ` (${S.accounts.filter((a) => a.trash).length})` : '')]];
+  const tabs = [['plan', 'Plan'], ['shows', 'Shows'], ['tickets', 'My shows'], ['settings', 'Settings'], ['proxies', 'Rush proxies'], ['lotteryprox', 'Lottery proxies'], ['log', 'Log'], ['detail', 'Detailed log'], ['lottery', 'Lottery'], ['won', 'Won lottery'], ['counter', 'Counter'], ['requests', 'Requests'], ['gift', 'Gift cards'], ...Object.entries(KINDS).map(([kind, k]) => { const n = (S.accounts || []).filter((a) => usableFor(a, kind)).length; return [k.tab, k.name + ' accounts' + (n ? ` (${n})` : '')]; }), ['trashacc', 'Trash accounts' + ((S.accounts || []).some((a) => a.trash) ? ` (${S.accounts.filter((a) => a.trash).length})` : '')]];
   // One icon per tab, before its name.
-  const icons = { plan: '📋', shows: '🎭', tickets: '🎟️', settings: '⚙️', proxies: '🌐', log: '📜', detail: '🔍', lottery: '🎰', won: '🏆', counter: '🔢', requests: '📡', gift: '🎁', rushacc: '👤', lotteryacc: '👥', trashacc: '🗑️' };
+  const icons = { plan: '📋', shows: '🎭', tickets: '🎟️', settings: '⚙️', proxies: '🌐', lotteryprox: '🌍', log: '📜', detail: '🔍', lottery: '🎰', won: '🏆', counter: '🔢', requests: '📡', gift: '🎁', rushacc: '👤', lotteryacc: '👥', trashacc: '🗑️' };
   render($('#nav'), tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}"><span class="ico" aria-hidden="true">${icons[k] || '•'}</span>${l}</button>`).join(''));
   render($('#headline'), esc(S.headline));
   const up = S.update && S.update.ready ? `<span class="mut">Version ${esc(S.update.latest)} is installed.</span> <button data-a="restart" class="pri">Restart to use it</button> ` : '';
@@ -254,7 +254,7 @@ function holdCard() {
 function tickCounts() { document.querySelectorAll('#hold .count').forEach((el) => { el.textContent = left(Number(el.dataset.expires) - Date.now() - skew); }); }
 
 function go(next) { tab = next; draw(); header(); }
-function draw() { drawn++; lastHtml.delete($('#main')); ({ plan: planView, shows: showsView, tickets: ticketsView, settings: settingsView, log: logView, detail: detailView, accounts: accountsView, proxies: proxiesView, gift: giftView, lottery: lotteryView, won: wonView, counter: counterView, requests: requestsView, rushacc: () => accountsView('rush'), lotteryacc: () => accountsView('lottery'), trashacc: trashView })[tab](); }
+function draw() { drawn++; lastHtml.delete($('#main')); ({ plan: planView, shows: showsView, tickets: ticketsView, settings: settingsView, log: logView, detail: detailView, accounts: accountsView, proxies: proxiesView, lotteryprox: proxiesView, gift: giftView, lottery: lotteryView, won: wonView, counter: counterView, requests: requestsView, rushacc: () => accountsView('rush'), lotteryacc: () => accountsView('lottery'), trashacc: trashView })[tab](); }
 
 /** Six showtime requests at most at the same time: with every show unfolded there are dozens to ask for. */
 function winTurn(job) {
@@ -750,11 +750,11 @@ function syncCard() {
     <h3>Updates</h3><div class="card row"><div class="mut">Version ${esc(u ? u.version : '?')}${u && u.ready ? ' · ' + esc(u.latest) + ' installed, restart to use it' : u && u.latest ? ' · latest ' + esc(u.latest) : ''}${u && u.error ? ' · <span class="bad">' + esc(u.error) + '</span>' : ''}<br>New versions are downloaded by themselves.</div><button data-a="checkupdate">Check now</button></div>`;
 }
 
-let pxKind = 'rush';   // which list the Proxies page shows: 'rush' or 'lottery'
 function proxiesView() {
+  pxKind = tab === 'lotteryprox' ? 'lottery' : 'rush';
   const list = (pxKind === 'lottery' ? S.lotteryProxies : S.proxies) || [];
-  $('#main').innerHTML = `<div class="page-head"><div><h2>Proxies</h2><p class="mut">One proxy per line. Every request is sent through a random one; when a hold lands, its checkout opens in Chrome through that same proxy. Supported: <b>http://</b>, <b>https://</b> and <b>socks5://</b>, optionally with <b>user:pass@</b>. Lines that don't parse are ignored. Empty list = no proxy.</p></div></div>
-    <div class="row" style="margin-bottom:8px"><span><button type="button" data-a="pxkind" data-k="rush"${pxKind === 'rush' ? ' class="pri"' : ''}>Rush proxies (${(S.proxies || []).length})</button> <button type="button" data-a="pxkind" data-k="lottery"${pxKind === 'lottery' ? ' class="pri"' : ''}>Lottery proxies (${(S.lotteryProxies || []).length})</button></span>${pxKind === 'lottery' ? '<span class="mut">Used by Lottery-only accounts. Empty = they use the Rush proxies.</span>' : '<span class="mut">Used by Rush accounts (and accounts used for both).</span>'}</div>
+  $('#main').innerHTML = `<div class="page-head"><div><h2>${pxKind === 'lottery' ? 'Lottery' : 'Rush'} proxies</h2><p class="mut">One proxy per line. Every request is sent through a random one; when a hold lands, its checkout opens in Chrome through that same proxy. Supported: <b>http://</b>, <b>https://</b> and <b>socks5://</b>, optionally with <b>user:pass@</b>. Lines that don't parse are ignored. Empty list = no proxy.</p></div></div>
+    <p class="mut" style="margin:0 0 8px">${pxKind === 'lottery' ? 'Used by Lottery-only accounts. Empty = they use the Rush proxies.' : 'Used by Rush accounts (and accounts used for both).'}</p>
     <form id="proxyform" class="card"><textarea name="proxies" rows="10" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace;font-size:12.5px">${esc(list.join('\n'))}</textarea>
     <div class="row" style="margin-top:10px"><span class="mut">${list.length} proxy${list.length === 1 ? '' : 'ies'} saved</span><span><button type="button" data-a="proxyimport" title="Replace both lists (Rush and Lottery) with the ones in the cloud">Import</button> <button type="button" data-a="proxyexport" title="Send this list to the cloud for your other PCs and the phone">Export</button> <button type="button" data-a="proxytest">Test proxies</button> <button class="pri">Save proxies</button></span></div></form>
     <div class="card" id="pxusage" style="margin-top:14px"></div>
@@ -775,7 +775,7 @@ function proxyUsageDraw() {
 // Shows a proxy without its login: host:port only.
 const maskProxy = (p) => { const colon = /^([^\s:@/]+):(\d{1,5}):/.exec(p); if (colon) return `${colon[1]}:${colon[2]}`; return p.replace(/^[a-z0-9+.-]+:\/\//i, '').replace(/^[^@]*@/, '').replace(/\/.*$/, ''); };
 // The proxy test: progress comes with the state; the full list of results is fetched once the test has finished.
-let proxyRes = null, proxyResFor = '';
+let pxKind = 'rush', proxyRes = null, proxyResFor = '';
 function proxyTestDraw() {
   const box = $('#proxyresult'); if (!box) return;
   const t = S && S.proxyTest;
@@ -854,7 +854,6 @@ document.addEventListener('click', (e) => {
     toast(`Copied ${r.rows} order(s). Open a Google Sheet, click cell A1 and press Ctrl+V.` + (r.linkError ? ' Some ticket links could not be made, so those cells are blank: ' + r.linkError : ''));
   });
   if (a === 'csv') return jobRun('Making CSV', 'Reading your upcoming orders', () => api('orders/csv', {}), (r) => r.rows + ' order(s) saved to ' + r.file + (r.linkError ? '. Some ticket links could not be made, so those cells are blank: ' + r.linkError : ''));
-  if (a === 'pxkind') { pxKind = b.dataset.k; proxyRes = null; proxyResFor = ''; return proxiesView(); }
   if (a === 'proxyexport') return act(async () => { await api('proxies', { list: $('#proxyform').elements.proxies.value.split(/\r?\n/), kind: pxKind }); const r = await api('proxies/export', {}); S = await api('state'); proxiesView(); toast('Exported ' + r.count + ' proxies (Rush and Lottery) to the cloud'); });
   if (a === 'proxyimport') return act(async () => { const r = await api('proxies/import', {}); S = await api('state'); proxiesView(); toast('Imported ' + r.count + ' proxies from the cloud'); });
   if (a === 'proxytest') return act(async () => { const f = $('#proxyform'); await api('proxies', { list: f.elements.proxies.value.split(/\r?\n/), kind: pxKind }); proxyRes = null; proxyResFor = ''; await api('proxies/test', { kind: pxKind }); S = await api('state'); proxiesView(); });
