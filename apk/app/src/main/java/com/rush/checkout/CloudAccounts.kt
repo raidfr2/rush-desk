@@ -30,7 +30,7 @@ object CloudAccounts {
         return out
     }
 
-    /** Every account in the cloud with its login, for Priority (see [Pool]). */
+    /** Every account in the cloud with its login, for the plan shows (see [Pool]). */
     fun listFull(): JSONArray = fetch(SYNC_KEY)
 
     /** Make this phone log in as that account, using the login saved in the cloud. */

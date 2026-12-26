@@ -99,7 +99,7 @@ function createSync({ store, fetch = globalThis.fetch, project = PROJECT, apiKey
     present: () => Boolean(store.plan),
     state: () => JSON.stringify({ shows: planShows(), armed: Boolean(store.plan?.armed) }),   // armed travels to the phone only: a PC keeps its own
     payload: (at) => ({ v: 1, updated: at, armed: Boolean(store.plan?.armed), ...phoneView(), shows: planShows() }),
-    take: (j) => { store.plan.shows = j.shows || {}; },
+    take: (j) => { store.plan.shows = j.shows || {}; for (const show of Object.values(store.plan.shows)) delete show.multiplier; },
     empty: () => !Object.keys(planShows()).length,
   });
   const proxyDoc = syncedDoc('proxies', {

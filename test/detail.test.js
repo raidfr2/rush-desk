@@ -83,3 +83,8 @@ test('each request is traced with its status and time, never with tokens', async
   assert.match(lines[0], /^POST \/api\/v2\/customers\/me\/rushGrants → 400 in \d+ ms: Nope$/);
   assert.ok(!lines.join().includes('SECRET'));
 });
+test('a Priority saved by an older version is dropped, so the phone is not limited by it either', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-prio-'));
+  fs.writeFileSync(path.join(dir, 'plan.json'), JSON.stringify({ armed: false, shows: { 5: { name: 'Show', cells: {}, multiplier: 3 } } }));
+  assert.equal('multiplier' in openStore(dir).plan.shows['5'], false);
+});

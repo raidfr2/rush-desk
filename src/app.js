@@ -399,14 +399,6 @@ function createApp({ store, client, engine, checkout, ui, quit, openUrl = () => 
       changed();
       return {};
     },
-    'POST /api/plan/multiplier': (b) => {
-      const show = store.plan.shows[String(b.showId)];
-      if (!show) throw new Error('That show is not in the plan');
-      const n = Math.min(1000, Math.floor(Number(b.multiplier) || 0));
-      if (n >= 1) show.multiplier = n; else delete show.multiplier;
-      changed();
-      return {};
-    },
     // On: a show's windows with no seats left get no hold requests at all.
     'POST /api/plan/no-seats': (b) => {
       const show = store.plan.shows[String(b.showId)];

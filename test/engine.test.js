@@ -22,10 +22,10 @@ function setup(opts = {}) {
     unlock: async (id) => { calls.unlock.push(id); },
     trash: (id, why) => { calls.trashed.push([id, why]); const i = accounts.findIndex((x) => x.id === id); if (i >= 0) accounts.splice(i, 1); return true; },
   };
-  const store = { plan: { armed, shows: { s1: { name: 'Show', cells: { '19:00': want }, multiplier: opts.mult || 1 } } }, state: { done: {}, fails: {}, holds: {}, carts: {} }, save() {} };
+  const store = { plan: { armed, shows: { s1: { name: 'Show', cells: { '19:00': want } } } }, state: { done: {}, fails: {}, holds: {}, carts: {} }, save() {} };
   const s = clean(settings);
   const engine = createEngine({ api, store, checkout: async (h) => { calls.opened.push(h.holdId); }, settings: () => s, now: () => t, log: () => {}, deviceActive: opts.deviceActive });
-  return { engine, store, calls, window, advance: (ms) => { t += ms; }, now: () => t };
+  return { engine, api, store, calls, window, advance: (ms) => { t += ms; }, now: () => t };
 }
 
 test('places exactly the chosen number and opens checkout', async () => {
@@ -75,8 +75,8 @@ test('seats in other carts use the busy wait and are not counted', async () => {
   assert.equal(store.state.fails.a1?.w1 || 0, 0); assert.equal(calls.unlock.length, 0);
 });
 test('unlocks once on a refusal, then counts failures and gives up at the limit', async () => {
-  const { engine, store, calls } = setup({ answers: Array(10).fill('refused'), settings: { maxFails: 2 } });
-  await engine.tick(); await engine.tick(); await engine.tick();
+  const { engine, store, calls, advance } = setup({ answers: Array(10).fill('refused'), settings: { maxFails: 2 } });
+  await engine.tick(); advance(2000); await engine.tick(); advance(2000); await engine.tick();
   assert.deepEqual(calls.unlock, ['s1']); assert.equal(store.state.fails.a1.w1, 2);
   assert.equal(calls.hold.length, 3);   // 2 on the first pass (before and after unlocking), 1 on the second, none after giving up
 });
@@ -158,21 +158,12 @@ test('"Hold now" picks a random free account, and moves on when one already took
   assert.equal(new Set(t.calls.account).size, 3);             // never the same account twice
   assert.ok(hold.holdId);
 });
-test('a show with its own multiplier uses it instead of the one in Settings', async () => {
+test('every free account sends at once, whatever an old saved Priority says', async () => {
   const accounts = [1, 2, 3, 4, 5].map((n) => ({ id: 'a' + n, email: n + '@b.c' }));
-  const t = setup({ want: 1, accounts, settings: { cartMultiplier: 2 } });
-  t.store.plan.shows.s1.multiplier = 4;
-  await t.engine.tick();
-  assert.equal(t.calls.hold.length, 5);   // no cart limit: every free account is asked, four at the same moment
-  assert.equal(new Set(t.calls.account).size, 5);
-});
-test('with too few accounts for everything, the show with the higher multiplier gets them first', async () => {
-  const accounts = [{ id: 'a1', email: '1@b.c' }];
   const t = setup({ want: 1, accounts });
-  t.store.plan.shows.s2 = { name: 'Favourite', cells: { '19:00': 1 }, multiplier: 3 };
   t.store.plan.shows.s1.multiplier = 1;
   await t.engine.tick();
-  assert.equal(t.store.state.holds.a1.name, 'Favourite');
+  assert.equal(new Set(t.calls.account).size, 5);
 });
 test('"stop when no seats left" sends no hold to a sold-out showtime, and still tries an unknown seat count', async () => {
   const out = setup({ win: { seats: 0 } });
@@ -205,14 +196,15 @@ test('seats in other carts: no retry while no tickets are left, and it tries aga
   t.advance(2000); await t.engine.tick();
   assert.equal(t.calls.hold.length, 2);
 });
-test('seats in other carts with tickets left is retried; with none left the other accounts are not asked', async () => {
+test('seats in other carts with tickets left is retried; with none left nobody asks again', async () => {
   const left = setup({ answers: ['busy'] });
   await left.engine.tick(); left.advance(2000); await left.engine.tick();
   assert.equal(left.calls.hold.length, 2);
   const accounts = [1, 2, 3].map((n) => ({ id: 'a' + n, email: n + '@b.c' }));
   const none = setup({ want: 1, accounts, win: { seats: 0 }, answers: ['busy', 'busy', 'busy'] });
   await none.engine.tick();
-  assert.equal(none.calls.hold.length, 1);
+  none.advance(2000); await none.engine.tick();
+  assert.equal(none.calls.hold.length, 3);   // one each at the same moment, then nobody asks again
 });
 
 test('an account TodayTix cannot process is moved to the trash and the next account takes the cart', async () => {
@@ -232,4 +224,40 @@ test('Carts limits saved in the plan are not enforced: every free account is ask
   t.store.plan.shows.s1.carts = 1; t.store.plan.shows.s1.cartTimes = { '19:00': 1 };
   await t.engine.tick();
   assert.equal(t.calls.hold.length, 3);
+});
+
+const three = () => [1, 2, 3].map((n) => ({ id: 'a' + n, email: n + '@b.c' }));
+
+test('an account that is still waiting for a reply does not hold back the others', async () => {
+  const asked = { a1: 0, a2: 0 };
+  const api = {
+    loggedIn: () => true,
+    activeAccounts: () => [{ id: 'a1' }, { id: 'a2' }],
+    windows: async () => [{ showtimeId: 'w1', date: '2026-12-02', time: '19:00', opensAt: Date.now() / 1000 - 10, seats: 8, minTickets: 1, maxTickets: 2 }],
+    hold: async (id, n, accountId) => { asked[accountId]++; if (accountId === 'a1') return new Promise(() => {}); throw new HoldError('busy', 'busy'); },
+  };
+  const store = { plan: { armed: true, shows: { s1: { name: 'Show', cells: { '19:00': 1 } } } }, state: {}, save() {} };
+  const s = clean({ retryBusyMs: 100, idleMs: 60000 });
+  const engine = createEngine({ api, store, checkout: async () => {}, settings: () => s, log: () => {} });
+  engine.start();
+  await new Promise((r) => setTimeout(r, 700));
+  engine.stop();
+  assert.equal(asked.a1, 1);
+  assert.ok(asked.a2 >= 3, 'the other account was asked only ' + asked.a2 + ' time(s)');
+});
+test('each account waits its own time: a connection error on one is not retried at the other\'s pace', async () => {
+  const t = setup({ want: 1, accounts: three().slice(0, 2), win: { opensAt: 1_000_000_000 + 30 }, answers: ['net', 'refused', 'refused'], settings: { errorBackoffMs: 5000, retryEarlyMs: 1000, autoUnlock: false } });
+  assert.equal(await t.engine.tick(), 1000);
+  t.advance(1000); await t.engine.tick();
+  assert.deepEqual(t.calls.account, ['a1', 'a2', 'a2']);
+});
+test('one account takes several open shows in turn', async () => {
+  const t = setup({ want: 1, answers: ['busy', 'busy', 'busy'] });
+  const asked = [];
+  t.store.plan.shows.s2 = { name: 'Other', cells: { '19:00': 1 } };
+  t.api.windows = async (showId) => [{ ...t.window, showtimeId: 'w-' + showId }];
+  const hold = t.api.hold;
+  t.api.hold = async (id, n, accountId) => { asked.push(id); return hold(id, n, accountId); };
+  for (let i = 0; i < 3; i++) { await t.engine.tick(); t.advance(2000); }
+  assert.deepEqual(asked, ['w-s1', 'w-s2', 'w-s1']);
 });

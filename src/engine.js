@@ -9,11 +9,17 @@ class HoldError extends Error { constructor(kind, message) { super(message); thi
  * The auto-hold loop. Each signed-in account holds at most one cart at a time, so the loop keeps
  * trying on every account that does not yet have a live hold: with three accounts you hold up to
  * three carts at once (one per account). An account with a waiting checkout is left alone.
+ * Every account runs on its own clock: it sends, waits for its reply, waits its own time and sends
+ * again, taking the open showtimes in turn. No account waits for another one's reply or pause.
  */
 function createEngine({ api, store, checkout, settings, now = Date.now, log, trace = () => {}, deviceActive = () => true }) {
   const cache = new Map(), unlocked = new Set(), noted = new Set(), status = {};
   const carted = new Set();   // showtimes that answered "seats are in other carts": asked again only while tickets are listed
-  let restUntil = 0, restWhy = '', upcoming = null, headline = 'Starting', queue = Promise.resolve(), timer = null, stopped = true;
+  let restUntil = 0, restWhy = '', upcoming = null, headline = 'Starting', queue = Promise.resolve(), timer = null, timerAt = -Infinity, stopped = true;
+  const inflight = new Map();   // account id -> its request still waiting for a reply
+  const due = new Map();        // account id -> { at, why }: when that account may send again
+  const turns = new Map(), sent = new Map();   // when (by count) an account, or anyone, last asked for a showtime
+  let count = 0;
   const locked = (fn) => { const p = queue.then(fn); queue = p.catch(() => {}); return p; };
   const holdsMap = () => (store.state.holds || (store.state.holds = {}));
   const liveHolds = () => { const out = {}; for (const [id, h] of Object.entries(holdsMap())) if (h && h.expiresAt > now()) out[id] = h; return out; };
@@ -129,144 +135,184 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
     if (restUntil > now()) { headline = 'Pausing'; return pause(restUntil - now(), restWhy); }
     headline = held ? `Watching · ${held} cart${held === 1 ? '' : 's'} held` : 'Watching';
     const waits = [{ ms: s.idleMs, why: 'nothing is due sooner (Idle check)' }];
-    // Every show is read, and every open window is tried, at the same moment: nothing waits for another show.
     const shows = Object.entries(store.plan.shows).filter(([, show]) => Object.values(show.cells || {}).some(Boolean));
     const reads = await Promise.all(shows.map(async ([showId, show]) => {
       try { return { showId, show, list: await windows(showId) }; }
       catch (e) { return { showId, show, e }; }
     }));
-    let rateWhy = null, lastHold = null;
-    const jobs = [];
-    // A show's own Priority; empty means every account set to Rush. Shows with a higher one pick their accounts first.
-    const multiplierOf = (show) => Math.max(1, show.multiplier || api.activeAccounts().length);
-    reads.sort((a, b) => multiplierOf(b.show) - multiplierOf(a.show));
+    const targets = [];   // every showtime that can be asked for right now
     for (const { showId, show, list, e } of reads) {
       if (e) {
         status[showId] = 'Cannot read showtimes: ' + e.message;
         trace('error', `${show.name}: cannot read showtimes: ${e.message}`);
-        if (e.kind === 'rate') { const why = 'TodayTix said too many requests (Wait when told to slow down)'; rest(s.rateLimitMs, why); rateWhy = why; continue; }
+        if (e.kind === 'rate') { rest(s.rateLimitMs, 'TodayTix said too many requests (Wait when told to slow down)'); continue; }
         waits.push({ ms: s.errorBackoffMs, why: `${show.name}: reading showtimes again (Wait after a connection error)` }); continue;
       }
-      let next = null;
-      const attempts = [...list].sort((a, b) => a.opensAt - b.opensAt).map(async (win) => {
+      let next = null, open = false;
+      for (const win of [...list].sort((a, b) => a.opensAt - b.opensAt)) {
         const want = wantFor(show.cells, win.time), id = win.showtimeId;
         const label = `${show.name} ${win.time}`, full = `${show.name} ${win.date} ${win.time}`;
-        if (!want) return;
-        const cartKey = `${showId}|${win.date}`;   // Carts limits are not enforced: Priority alone decides how many accounts ask
-        if (win.closesAt && win.closesAt * 1000 <= now()) { once('closed ' + id, `${full}: skipped, the window has closed`); return; }
+        if (!want) continue;
+        if (win.closesAt && win.closesAt * 1000 <= now()) { once('closed ' + id, `${full}: skipped, the window has closed`); continue; }
         const start = (win.opensAt - s.leadSeconds) * 1000;
         if (start > now()) {
           once('later ' + id, `${full}: starts trying in ${span(start - now())}, at ${clock(start)} (opens ${clock(win.opensAt * 1000)}, Start early ${s.leadSeconds} s)`);
-          waits.push({ ms: start - now(), why: `${label}: time to start trying` }); if (!next) next = win; return;
+          waits.push({ ms: start - now(), why: `${label}: time to start trying` }); if (!next) next = win; continue;
         }
         const early = win.opensAt * 1000 > now();
-        const seats = win.seats == null ? '' : ` · ${win.seats} seats left`;
-        if (show.stopNoSeats && win.seats != null && Number(win.seats) <= 0) {
+        if (show.stopNoSeats && soldOut(win)) {
           status[showId] = `${win.time}: no seats left, not sending holds`;
           once('noseats ' + id, `${full}: no seats left, no hold requests sent (Stop sending holds when no seats left is on for this show)`);
-          return;
+          continue;
         }
-        const soldOut = (w) => w.seats != null && Number(w.seats) <= 0;
-        // The seat count as it is now: the list is read again once it is older than "Refresh seat counts".
-        const noneLeft = async () => {
-          try { return soldOut((await windows(showId)).find((w) => w.showtimeId === id) || win); }
-          catch { return soldOut(win); }
-        };
         if (carted.has(id) && soldOut(win)) {
           status[showId] = `${win.time}: seats are in other carts and none are left, trying again when one is free`;
           once('carted ' + id, `${full}: no tickets left, so no retry until one is listed again (Retry when seats are in other carts)`);
           waits.push({ ms: s.retryBusyMs, why: `${label}: looking for a ticket to come back (Retry when seats are in other carts)` });
-          return;
+          continue;
         }
         noted.delete('carted ' + id);   // tickets again: say it once more the next time they run out
-        status[showId] = `${win.time}: ${early ? 'opens soon, trying' : 'open, trying'}${seats}`;
-        // Try this window on every account that is still free and allowed to hold it.
-        // Carts still needed x "Requests per needed cart" are asked for at the same time, each on its own account.
-        const eligible = (a) => {
-          const done = store.state.done?.[a.id] || {};
-          const fails = store.state.fails?.[a.id] || {};
-          if (done[id]) { once('done ' + a.id + ' ' + id, `${full} (${a.email || a.id}): skipped, already held once ("Reset progress" on Plan tries it again)`); return false; }
-          if ((fails[id] || 0) >= s.maxFails) { once('given ' + a.id + ' ' + id, `${full} (${a.email || a.id}): skipped, given up (limit of ${s.maxFails} failures)`); return false; }
-          return true;
-        };
-        const one = async (a) => {
-          const began = now();
-          try {
-            const hold = await landed(await attempt(showId, win, want, a.id), showId, show.name, win);
-            status[showId] = `${win.time}: held ${hold.seats} (${a.email || a.id})`;
-            return { held: hold };
-          } catch (e) {
-            status[showId] = `${win.time} (${a.email || a.id}): ${e.message}${seats}`;
-            const said = `${label} (${a.email || a.id}): ${e.message} (after ${span(now() - began)})`;
-            const retry = (ms, setting, note) => {
-              trace('fail', `${said}. ${note}; retry in ${span(ms)} (${setting})`);
-              waits.push({ ms, why: `retrying ${label} (${setting})` });
-            };
-            if (e.kind === 'trash') {
-              api.trash?.(a.id, e.message);
-              log('error', `${a.email || a.id} moved to Trash accounts: ${e.message}`);
-              trace('error', `${said}. This account is moved to the Trash accounts tab and is not used again`);
-              return { trashed: true };
-            }
-            if (e.kind === 'rate') {
-              const why = 'TodayTix said too many requests (Wait when told to slow down)';
-              rest(s.rateLimitMs, why); log('error', 'TodayTix says too many requests, resting'); trace('error', said + '. Everything rests');
-              return { rate: why };
-            }
-            if (e.kind === 'busy') carted.add(id);
-            if (e.kind === 'busy') retry(s.retryBusyMs, 'Retry when seats are in other carts', 'Not counted as a failure');
-            else if (e.kind === 'terminal') { const f = (store.state.fails || (store.state.fails = {})); (f[a.id] || (f[a.id] = {}))[id] = s.maxFails; store.save(); log('info', `${show.name} ${win.time} (${a.email || a.id}): ${e.message}`); trace('error', said + '. This performance is left alone for this account'); }
-            else if (e.kind === 'net' || !e.kind) retry(s.errorBackoffMs, 'Wait after a connection error', 'Not counted as a failure');
-            else if (early) retry(s.retryEarlyMs, 'Retry before opening', 'Not open yet, so not counted');
-            else {
-              const f = (store.state.fails || (store.state.fails = {}));
-              const n = ((f[a.id] || (f[a.id] = {}))[id] || 0) + 1;
-              f[a.id][id] = n; store.save(); log('fail', `${show.name} ${win.time} (${a.email || a.id}): ${e.message}`);
-              if (n < s.maxFails) retry(s.retryOpenMs, 'Retry after a failure', `That is failure ${n} of ${s.maxFails}`);
-              else { trace('error', `${said}. That is failure ${n} of ${s.maxFails}: giving up on this performance`); waits.push({ ms: s.retryOpenMs, why: 'next round after giving up (Retry after a failure)' }); }
-            }
-            return {};
-          }
-        };
-        const tried = new Set();
-        for (;;) {
-          const ready = free.filter((a) => !tried.has(a.id) && eligible(a));
-          if (!ready.length) break;
-          const needed = 1;
-          const batch = ready.slice(0, Math.min(ready.length, needed * multiplierOf(show)));
-          if (batch.length > 1) trace('try', `  ${needed} cart${needed === 1 ? '' : 's'} needed x ${multiplierOf(show)}: asking on ${batch.length} accounts at the same time`);
-          batch.forEach((a) => { tried.add(a.id); free.splice(free.indexOf(a), 1); });   // claimed now, so no other show or window picks the same account
-          const results = await Promise.all(batch.map(one));
-          const rate = results.find((r) => r.rate);
-          if (rate) { rateWhy = rate.rate; return; }
-          results.forEach((r, i) => { if (r.held) lastHold = { hold: r.held, label }; else if (!r.trashed) free.push(batch[i]); });   // an account that did not land a cart is free again
-          if (carted.has(id) && await noneLeft()) break;   // nothing left to get: the other accounts are not asked either
-        }
-      });
-      jobs.push(Promise.all(attempts).then(() => {
-        if (next && !/trying|held/.test(status[showId] || '')) status[showId] = `next window ${next.date} ${next.time}`;
-      }));
+        open = true;
+        if (!(status[showId] || '').startsWith(win.time)) status[showId] = `${win.time}: ${early ? 'opens soon, trying' : 'open, trying'}${seatsNote(win)}`;
+        targets.push({ showId, show, win, want, early });
+      }
+      if (!open && next && !/trying|held/.test(status[showId] || '')) status[showId] = `next window ${next.date} ${next.time}`;
     }
-    await Promise.all(jobs);
-    if (rateWhy) return pause(s.rateLimitMs, rateWhy);
-    if (lastHold && !free.length) return pause(Math.max(100, Math.min(s.idleMs, lastHold.hold.expiresAt - now())), `checking on the hold for ${lastHold.label}`);
-    const soonest = waits.reduce((a, b) => (b.ms < a.ms ? b : a));
-    const ms = Math.max(100, soonest.ms);
-    return pause(ms, soonest.why + (soonest.ms < 100 ? `, set to ${span(soonest.ms)} but never sooner than 100 ms` : ''));
+    const jobs = [];
+    for (const a of free) {
+      if (restUntil > now()) break;
+      if (inflight.has(a.id) || due.get(a.id)?.at > now()) continue;
+      const target = pick(a, targets);
+      if (target) jobs.push(send(a, target));
+    }
+    /** How long until there is something to do. Read after sending, and in tests after the replies. */
+    const wait = () => {
+      if (restUntil > now()) return pause(restUntil - now(), restWhy);
+      const live = liveHolds();
+      const list = [...waits];
+      let idle = 0;
+      for (const a of api.activeAccounts()) {
+        if (live[a.id]) continue;
+        idle++;
+        const d = due.get(a.id);
+        if (d && d.why && !inflight.has(a.id) && targets.length) list.push({ ms: d.at - now(), why: d.why });
+      }
+      const holds = Object.values(live);
+      if (!idle && holds.length) {
+        const first = holds.reduce((x, y) => (y.expiresAt < x.expiresAt ? y : x));
+        return pause(Math.max(100, Math.min(s.idleMs, first.expiresAt - now())), `checking on the hold for ${first.name} ${first.time}`);
+      }
+      const soonest = list.reduce((x, y) => (y.ms < x.ms ? y : x));
+      const ms = Math.max(100, soonest.ms);
+      const why = soonest.why + (soonest.ms < 100 ? `, set to ${span(soonest.ms)} but never sooner than 100 ms` : '');
+      if (inflight.size) { upcoming = { at: now() + ms, why }; return ms; }   // replies are still coming: not a wait worth a line
+      return pause(ms, why);
+    };
+    return { jobs, wait };
+  }
+
+  const soldOut = (w) => w.seats != null && Number(w.seats) <= 0;
+  const seatsNote = (w) => (w.seats == null ? '' : ` · ${w.seats} seats left`);
+
+  /** The showtime this account asks for next: the one it asked longest ago, and between equals the one least asked by anyone. */
+  function pick(a, targets) {
+    const s = settings();
+    const done = store.state.done?.[a.id] || {};
+    const fails = store.state.fails?.[a.id] || {};
+    let best = null, bestMine = 0, bestAll = 0;
+    for (const t of targets) {
+      const id = t.win.showtimeId, full = `${t.show.name} ${t.win.date} ${t.win.time}`;
+      if (done[id]) { once('done ' + a.id + ' ' + id, `${full} (${a.email || a.id}): skipped, already held once ("Reset progress" on Plan tries it again)`); continue; }
+      if ((fails[id] || 0) >= s.maxFails) { once('given ' + a.id + ' ' + id, `${full} (${a.email || a.id}): skipped, given up (limit of ${s.maxFails} failures)`); continue; }
+      const mine = turns.get(a.id + ' ' + id) || 0, all = sent.get(id) || 0;
+      if (!best || mine < bestMine || (mine === bestMine && all < bestAll)) { best = t; bestMine = mine; bestAll = all; }
+    }
+    return best;
+  }
+
+  /** One account asks once. Its own reply decides when it asks again. */
+  function send(a, { showId, show, win, want, early }) {
+    const id = win.showtimeId, label = `${show.name} ${win.time}`, began = now();
+    turns.set(a.id + ' ' + id, ++count); sent.set(id, count);
+    let after = { ms: 0 };
+    const job = (async () => {
+      try {
+        const hold = await landed(await attempt(showId, win, want, a.id), showId, show.name, win);
+        status[showId] = `${win.time}: held ${hold.seats} (${a.email || a.id})`;
+      } catch (e) {
+        const s = settings();
+        status[showId] = `${win.time} (${a.email || a.id}): ${e.message}${seatsNote(win)}`;
+        const said = `${label} (${a.email || a.id}): ${e.message} (after ${span(now() - began)})`;
+        const retry = (ms, setting, note) => {
+          trace('fail', `${said}. ${note}; retry in ${span(ms)} (${setting})`);
+          after = { ms, why: `retrying ${label} (${setting})` };
+        };
+        if (e.kind === 'trash') {
+          api.trash?.(a.id, e.message);
+          log('error', `${a.email || a.id} moved to Trash accounts: ${e.message}`);
+          trace('error', `${said}. This account is moved to the Trash accounts tab and is not used again`);
+        } else if (e.kind === 'rate') {
+          rest(s.rateLimitMs, 'TodayTix said too many requests (Wait when told to slow down)');
+          log('error', 'TodayTix says too many requests, resting'); trace('error', said + '. Everything rests');
+        } else if (e.kind === 'busy') { carted.add(id); retry(s.retryBusyMs, 'Retry when seats are in other carts', 'Not counted as a failure'); }
+        else if (e.kind === 'terminal') { const f = (store.state.fails || (store.state.fails = {})); (f[a.id] || (f[a.id] = {}))[id] = s.maxFails; store.save(); log('info', `${label} (${a.email || a.id}): ${e.message}`); trace('error', said + '. This performance is left alone for this account'); }
+        else if (e.kind === 'net' || !e.kind) retry(s.errorBackoffMs, 'Wait after a connection error', 'Not counted as a failure');
+        else if (early) retry(s.retryEarlyMs, 'Retry before opening', 'Not open yet, so not counted');
+        else {
+          const f = (store.state.fails || (store.state.fails = {}));
+          const n = ((f[a.id] || (f[a.id] = {}))[id] || 0) + 1;
+          f[a.id][id] = n; store.save(); log('fail', `${label} (${a.email || a.id}): ${e.message}`);
+          if (n < s.maxFails) retry(s.retryOpenMs, 'Retry after a failure', `That is failure ${n} of ${s.maxFails}`);
+          else { trace('error', `${said}. That is failure ${n} of ${s.maxFails}: giving up on this performance`); after = { ms: s.retryOpenMs, why: 'next round after giving up (Retry after a failure)' }; }
+        }
+      }
+    })()
+      .catch((e) => { log('error', e.message); trace('error', 'Unexpected error: ' + e.message); after = { ms: settings().errorBackoffMs, why: 'after an unexpected error (Wait after a connection error)' }; })
+      .finally(() => {
+        inflight.delete(a.id);
+        const at = now() + Math.max(100, after.ms);
+        due.set(a.id, { at, why: after.why });
+        wakeBy(Math.max(at, restUntil), after.why || 'an account is free again');
+      });
+    inflight.set(a.id, job);
+    return job;
+  }
+
+  function schedule(ms) {
+    clearTimeout(timer);
+    timerAt = now() + ms;
+    timer = setTimeout(run, ms);
+  }
+  /** A reply came in: check again sooner if this account is due before the next planned check. */
+  function wakeBy(at, why) {
+    if (stopped || at >= timerAt) return;
+    upcoming = { at, why };
+    schedule(Math.max(0, at - now()));
   }
   function run() {
     if (stopped) return;
     clearTimeout(timer);
-    timer = setTimeout(async () => {
-      let wait = settings().errorBackoffMs;
-      try { wait = await engine.tick(); }
-      catch (e) { log('error', e.message); trace('error', 'Unexpected error: ' + e.message); pause(wait, 'after an unexpected error (Wait after a connection error)'); }
-      if (!stopped) { clearTimeout(timer); timer = setTimeout(run, wait); }
-    }, 0);
+    timerAt = -Infinity;   // a check is on its way: nothing needs to wake it
+    // Sends and goes back to waiting; the replies are handled as they arrive.
+    locked(async () => {
+      const r = await step();
+      const ms = typeof r === 'number' ? r : r.wait();
+      if (!stopped) schedule(ms);
+    }).catch((e) => {
+      const wait = settings().errorBackoffMs;
+      log('error', e.message); trace('error', 'Unexpected error: ' + e.message); pause(wait, 'after an unexpected error (Wait after a connection error)');
+      if (!stopped) schedule(wait);
+    });
   }
 
   const engine = {
-    tick: () => locked(step),
+    /** One check, waiting for the replies to what it sent. Returns how long until the next one. */
+    tick: () => locked(async () => {
+      const r = await step();
+      if (typeof r === 'number') return r;
+      await Promise.all(r.jobs);
+      return r.wait();
+    }),
     // Not queued behind a running check: it only edits the hold list (no await), so the button answers at once.
     finishHold: async (accountId) => {
       const holds = holdsMap();
@@ -279,7 +325,10 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
       if (!Object.values(holdsMap()).some((h) => h && h.expiresAt > now())) rest(settings().afterHoldMs, 'pausing after a hold ended (Pause after a hold ends)');
     },
     holdNow: ({ showId, name, window: win, want, accountId }) => locked(async () => {
-      const free = freeAccounts();
+      // An account that is still waiting for a reply is not used twice at once: wait for replies only when all are.
+      const idle = () => freeAccounts().filter((a) => !inflight.has(a.id));
+      let free = idle();
+      if (!free.length && inflight.size) { await Promise.all([...inflight.values()]); free = idle(); }
       if (!free.length) throw new HoldError('terminal', Object.keys(liveHolds()).length ? 'Every active rush account already has a hold. Pay one or press Finished first.' : 'No active account is set to Rush (Rush accounts tab)');
       // A named account is used as it is. Otherwise a RANDOM free account, one that has not already taken this performance
       // first; when TodayTix says that account cannot take it (it already took rush), the next random one is tried.
@@ -305,7 +354,7 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
       trace('error', `${name} ${win.time}: "Hold now" is not retried`);
       throw last;
     }),
-    forget: () => { cache.clear(); unlocked.clear(); noted.clear(); carted.clear(); for (const k of Object.keys(status)) delete status[k]; },   // a rest in progress stays
+    forget: () => { cache.clear(); unlocked.clear(); noted.clear(); carted.clear(); due.clear(); turns.clear(); sent.clear(); for (const k of Object.keys(status)) delete status[k]; },   // a rest in progress stays
     state: () => ({ headline, shows: { ...status }, next: upcoming }),
     start() { stopped = false; trace('info', 'Bot started'); run(); },
     stop() { stopped = true; clearTimeout(timer); },
@@ -314,6 +363,7 @@ function createEngine({ api, store, checkout, settings, now = Date.now, log, tra
       if (stopped) return;
       if (upcoming && upcoming.at > now()) trace('info', `Wait cut short with ${span(upcoming.at - now())} left, after a change or button press: checking now`);
       upcoming = null;
+      due.clear();   // every account checks now
       run();
     },
   };

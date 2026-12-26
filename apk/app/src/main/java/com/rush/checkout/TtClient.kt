@@ -38,7 +38,7 @@ object Tt {
         Proxies.init(c)
     }
 
-    // A pooled account (another login from the cloud, used for Priority) runs on the thread that holds its session: everything below
+    // A pooled account (another login from the cloud, used by the plan shows) runs on the thread that holds its session: everything below
     // reads and writes that session's own values instead of this phone's saved login.
     private val ses = ThreadLocal<MutableMap<String, String>?>()
     fun <T> withSession(data: MutableMap<String, String>, f: () -> T): T { ses.set(data); try { return f() } finally { ses.remove() } }

@@ -324,16 +324,6 @@ test('a big pasted proxy list (thousands of lines) is saved, not refused as too 
   s.close();
 });
 
-test('a show keeps its own request multiplier, and "From Settings" clears it', async () => {
-  const s = await start();
-  await s.req('POST', '/api/plan/cell', { showId: '5', name: 'Show', time: '19:00', value: '2' });
-  await s.req('POST', '/api/plan/multiplier', { showId: '5', multiplier: '3' });
-  assert.equal(s.store.plan.shows['5'].multiplier, 3);
-  await s.req('POST', '/api/plan/multiplier', { showId: '5', multiplier: '' });
-  assert.equal('multiplier' in s.store.plan.shows['5'], false);
-  s.close();
-});
-
 test('a lottery win continues to checkout on its TodayTix show page, and can be dismissed', async () => {
   const opened = [];
   const store = openStore(tmp());

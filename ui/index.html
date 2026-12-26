@@ -283,10 +283,9 @@ async function planView() {
     const times = [...new Set([...list.map((w) => w.time), ...Object.keys(show.cells).filter((k) => k !== 'any')])].sort();
     const select = (t) => `<select data-cell="${id}" data-time="${esc(t)}" data-name="${esc(show.name)}">${choices.map(([v, l]) => `<option value="${v}" ${String(show.cells[t] ?? show.cells.any ?? '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
     const carts = `<label class="mut">Carts <select data-carts="${id}" title="How many holds (carts) to place for this show each day, per account">${[['', 'No limit'], ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4']].map(([v, l]) => `<option value="${v}" ${String(show.carts || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
-    const multi = `<label class="mut">Priority <input type="number" min="1" max="1000" step="1" data-multiplier="${id}" value="${show.multiplier || ''}" placeholder="${(S.accounts || []).filter((x) => x.active && usableFor(x, 'rush')).length || 1}" title="Requests per needed cart for this show (a number, 1 to 1000; empty = every account set to Rush). A higher number also gets the free accounts first." style="width:70px"></label>`;
     const noSeats = `<label class="mut"><input type="checkbox" data-no-seats="${id}" ${show.stopNoSeats ? 'checked' : ''}> Stop sending holds when no seats left</label>`;
     const cartSel = (t) => `<select data-cart-time="${id}" data-time="${esc(t)}" title="Most carts for this time, all accounts together">${[['', 'No limit'], ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4']].map(([v, l]) => `<option value="${v}" ${String((show.cartTimes || {})[t] || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-    return `<div class="card"><div class="row"><span class="row" style="justify-content:flex-start;gap:4px">${starBtn(id)}<b>${esc(show.name)}</b></span><div class="row">${multi}${noSeats}<button data-a="remove" data-id="${id}">Remove</button></div></div>
+    return `<div class="card"><div class="row"><span class="row" style="justify-content:flex-start;gap:4px">${starBtn(id)}<b>${esc(show.name)}</b></span><div class="row">${noSeats}<button data-a="remove" data-id="${id}">Remove</button></div></div>
       <div class="mut">${esc(S.shows?.[id] || err || '')}</div><div class="scroll"><table><tr><th></th>${times.map((t) => `<th>${esc(t.slice(0, 5))}</th>`).join('')}</tr><tr><td class="mut">Tickets</td>${times.map((t) => `<td>${select(t)}</td>`).join('')}</tr></table></div></div>`;
   }));
   if (mine !== drawn || tab !== 'plan') return;
@@ -913,8 +912,6 @@ document.addEventListener('change', (e) => {
   if (ns) return act(async () => { await api('plan/no-seats', { showId: ns.dataset.noSeats, on: ns.checked }); S = await api('state'); toast('Saved'); });
   const k = e.target.closest('[data-carts]');
   if (k) return act(async () => { await api('plan/carts', { showId: k.dataset.carts, carts: k.value }); S = await api('state'); toast('Saved'); });
-  const mu = e.target.closest('[data-multiplier]');
-  if (mu) return act(async () => { await api('plan/multiplier', { showId: mu.dataset.multiplier, multiplier: mu.value }); S = await api('state'); toast('Saved'); });
   const ct = e.target.closest('[data-cart-time]');
   if (ct) return act(async () => { await api('plan/cart-time', { showId: ct.dataset.cartTime, time: ct.dataset.time, carts: ct.value }); S = await api('state'); toast('Saved'); });
   const c = e.target.closest('[data-cell]');

@@ -48,22 +48,22 @@ object Auto {
 
     /** Arm what the web plan says (see [WebPlan]): shows armed by hand on this phone are left alone, shows the plan dropped are disarmed.
      *  A showtime already held stays ticked off in "done", so re-reading the plan never places the same hold twice. */
-    @Synchronized fun applyWeb(c: Context, armed: Boolean, cells: JSONObject, names: JSONObject, shows: JSONObject = JSONObject()) {
+    @Synchronized fun applyWeb(c: Context, armed: Boolean, cells: JSONObject, names: JSONObject) {
         val o = all(c)
         for (k in o.keys().asSequence().toList()) if (o.getJSONObject(k).optBoolean("web") && (!armed || !cells.has(k))) o.remove(k)
         if (armed) for (sid in cells.keys()) {
             val cur = o.optJSONObject(sid)
             if (cur != null && !cur.optBoolean("web")) continue
             o.put(sid, JSONObject().put("name", names.optString(sid).ifEmpty { "Show $sid" }).put("qty", 2).put("picks", JSONArray()).put("web", true)
-                .put("cells", cells.getJSONObject(sid)).put("priority", shows.optJSONObject(sid)?.optInt("multiplier", 1000)?.coerceIn(1, 1000) ?: 1000).put("done", cur?.optJSONArray("done") ?: JSONArray()).put("at", System.currentTimeMillis()))
+                .put("cells", cells.getJSONObject(sid)).put("done", cur?.optJSONArray("done") ?: JSONArray()).put("at", System.currentTimeMillis()))
         }
         save(c, o)
     }
 
-    /** Changes this phone's copy of a plan show (Priority, tickets per time). Nothing leaves the phone; the next import replaces it. */
-    @Synchronized fun editWeb(c: Context, showId: String, priority: Int, cells: JSONObject) {
+    /** Changes this phone's copy of a plan show (tickets per time). Nothing leaves the phone; the next import replaces it. */
+    @Synchronized fun editWeb(c: Context, showId: String, cells: JSONObject) {
         val o = all(c); val s = o.optJSONObject(showId) ?: return
-        s.put("priority", priority.coerceIn(1, 1000)).put("cells", cells); save(c, o)
+        s.put("cells", cells); save(c, o)
     }
 
     fun list(c: Context): JSONArray {
@@ -205,11 +205,10 @@ class AutoService : Service() {
                         val qty = if (q <= 0) 0 else q                    // 0 = any; a chosen number is never lowered
                         Auto.status(this, showId, (if (early) "Rush opens soon - trying…" else "Rush open - placing hold…") + left(w))
                         try {
-                            val prio = if (webCells != null) cfg.optInt("priority", 1000).coerceIn(1, 1000) else 1
-                            val got = if (prio > 1) priorityHolds(prio, showId, stId, qty, name, maxT) else listOf(Tt.rushHold(showId, stId, qty, name, maxT))
+                            val got = if (webCells != null) allHolds(showId, stId, qty, name, maxT) else listOf(Tt.rushHold(showId, stId, qty, name, maxT))
                             for (x in got) Holds.add(this, x)
                             val h = got.first()
-                            if (got.size > 1) RequestLog.add("AUTO", "priority $prio: ${got.size} holds landed for $name")
+                            if (got.size > 1) RequestLog.add("AUTO", "${got.size} holds landed for $name")
                             val more = Auto.markDone(this, showId, stId)     // picks left -> stay armed; otherwise one-shot, never stack holds
                             RequestLog.add("AUTO", "hold ${h.getString("holdId")} for $name (${h.optInt("seats")} seats)" + if (more) " - more picks left" else "")
                             for (x in got) ready(x)
@@ -238,11 +237,11 @@ class AutoService : Service() {
     }
 
     /**
-     * Priority: asks on [prio] accounts at the same time - this phone's own and prio-1 others from the cloud - and keeps every hold that lands.
+     * Plan shows ask on every account at the same time - this phone's own and all the others from the cloud - and keep every hold that lands.
      * Throws this phone's own error when none lands (the same message the single-account path would give).
      */
-    private fun priorityHolds(prio: Int, showId: String, stId: String, qty: Int, name: String, maxT: Int): List<JSONObject> {
-        val others = try { Pool.pick(prio - 1) } catch (e: Exception) { RequestLog.add("AUTO", "priority: cannot read the other accounts (${e.message}), using this phone's only"); emptyList() }
+    private fun allHolds(showId: String, stId: String, qty: Int, name: String, maxT: Int): List<JSONObject> {
+        val others = try { Pool.others() } catch (e: Exception) { RequestLog.add("AUTO", "cannot read the other accounts (${e.message}), using this phone's only"); emptyList() }
         val out = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
         var own: Exception? = null
         val threads = ArrayList<Thread>()

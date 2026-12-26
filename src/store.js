@@ -43,6 +43,9 @@ function normalizeState(st = {}) {
   return state;
 }
 
+/** Priority is gone (every account sends): a value saved by an older version is removed, so the phone does not read it. */
+function dropPriority(plan) { for (const show of Object.values(plan.shows || {})) delete show.multiplier; return plan; }
+
 function openStore(dir) {
   fs.mkdirSync(dir, { recursive: true });
   const file = (n) => path.join(dir, n + '.json');
@@ -86,7 +89,7 @@ function openStore(dir) {
       detail.length = Math.min(detail.length, 1000);
     },
     details: () => detail,
-    plan: read('plan', { armed: false, shows: {} }),
+    plan: dropPriority(read('plan', { armed: false, shows: {} })),
     settings: clean(read('settings', {})),
     state: normalizeState(read('state', {})),
     stars: read('stars', { ids: [] }),
